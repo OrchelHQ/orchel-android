@@ -1,0 +1,7 @@
+Orchel Android SDK
+Copyright 2026 Orchel
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+The font files it bundles are under the SIL Open Font License 1.1, the Lucide icons under the ISC
+licence, and the code adapted from Compose Unstyled under the MIT licence; each licence is kept
+beside its files (catalog-base/src/main/assets/orchel/ and catalog-base/THIRD_PARTY*.md).

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- device-capabilities: no permission. The system camera app takes the photo into a file this module's
+     provider grants it for that one call. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <queries>
+        <intent>
+            <action android:name="android.media.action.IMAGE_CAPTURE" />
+        </intent>
+    </queries>
+    <application>
+        <provider
+            android:name="com.orchel.capabilities.camera.CameraFileProvider"
+            android:authorities="${applicationId}.orchel.camera"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/orchel_camera_paths" />
+        </provider>
+    </application>
+</manifest>

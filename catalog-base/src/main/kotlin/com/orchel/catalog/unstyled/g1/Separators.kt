@@ -1,0 +1,81 @@
+/*
+ * Copyright (c) 2026 Composable Horizons
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+
+// Copied from Compose Unstyled 2.10.2 (commit a87ffd36ed5c45529155f71054cfa3a4104c71a3),
+// composeunstyled-separators/src/commonMain/kotlin/com/composeunstyled/Separators.kt.
+// Owned by Orchel from 3 November 2026: repackaged and made internal, otherwise unchanged. See catalog-base/THIRD_PARTY-g1.md.
+@file:Suppress("ktlint:standard:max-line-length")
+
+package com.orchel.catalog.unstyled.g1
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Dp
+
+/**
+ * @param color the `Color` of the separator.
+ * @param modifier the `Modifier` to be used to this separator.
+ * @param thickness a `Dp` of how thick the separator should rendered.
+ */
+@Composable
+internal fun UnstyledHorizontalSeparator(
+  color: Color,
+  modifier: Modifier = Modifier,
+  thickness: Dp = Dp.Hairline,
+) {
+  Canvas(modifier.fillMaxWidth().height(thickness)) {
+    drawLine(
+      color = color,
+      strokeWidth = thickness.toPx(),
+      start = Offset(0f, thickness.toPx() / 2),
+      end = Offset(size.width, thickness.toPx() / 2),
+    )
+  }
+}
+
+/**
+ * @param color the `Color` of the separator.
+ * @param modifier the `Modifier` to be used to this separator.
+ * @param thickness a `Dp` of how thick the separator should rendered.
+ */
+@Composable
+internal fun UnstyledVerticalSeparator(
+  color: Color,
+  modifier: Modifier = Modifier,
+  thickness: Dp = Dp.Hairline,
+) {
+  Canvas(modifier.width(thickness).fillMaxHeight()) {
+    drawLine(
+      color = color,
+      strokeWidth = thickness.toPx(),
+      start = Offset(thickness.toPx() / 2, 0f),
+      end = Offset(thickness.toPx() / 2, size.height),
+    )
+  }
+}

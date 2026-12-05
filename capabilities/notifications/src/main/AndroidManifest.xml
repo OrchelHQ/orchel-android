@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- device-capabilities: local notifications and only their permission. The alarm is inexact, so no
+     exact-alarm permission is declared. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <application>
+        <receiver
+            android:name="com.orchel.capabilities.notifications.NotifyReceiver"
+            android:exported="false" />
+    </application>
+</manifest>
