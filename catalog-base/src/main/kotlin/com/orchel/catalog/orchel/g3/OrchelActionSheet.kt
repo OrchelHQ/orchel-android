@@ -1,5 +1,9 @@
 package com.orchel.catalog.orchel.g3
 
+import com.orchel.catalog.icons.iconRole
+import com.orchel.catalog.surfaceLook
+import com.orchel.catalog.reportLooks
+import com.orchel.catalog.overlay.overlayPanel
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -52,16 +56,18 @@ internal object OrchelActionSheet : ActionSheetComponent() {
                     .fillMaxWidth()
                     .swipeDownToDismiss(model.cancel)
                     .partPanel(container, shape)
+                    .overlayPanel()
+                    .reportLooks { listOf(container.surfaceLook("container", inset = true)) }
                     .navigationBarsPadding()
                     .padding(horizontal = container.paddingX, vertical = container.paddingY),
             ) {
                 if (model.title != null) {
                     val title = recipe.part("title")
-                    OrchelText(model.title, title, Modifier.fillMaxWidth().padding(horizontal = title.paddingX, vertical = title.paddingY).semantics { heading() })
+                    OrchelText(model.title, title, Modifier.fillMaxWidth().padding(horizontal = title.paddingX, vertical = title.paddingY).semantics { heading() }.textLooks(title, "title"))
                 }
                 if (model.text != null) {
                     val text = recipe.part("text")
-                    OrchelText(model.text, text, Modifier.fillMaxWidth().padding(horizontal = text.paddingX).padding(bottom = recipe.part("title").paddingY))
+                    OrchelText(model.text, text, Modifier.fillMaxWidth().padding(horizontal = text.paddingX).padding(bottom = recipe.part("title").paddingY).textLooks(text, "text"))
                 }
                 Column(Modifier.fillMaxWidth().semantics { collectionInfo = CollectionInfo(rowCount = model.items.size, columnCount = 1) }) {
                     model.items.forEachIndexed { index, row ->
@@ -78,20 +84,21 @@ internal object OrchelActionSheet : ActionSheetComponent() {
                                 .semantics {
                                     collectionItemInfo = CollectionItemInfo(index, 1, 0, 1)
                                     menuRowSemantics(row)
-                                },
+                                }
+                                .targetLooks(style, "items"),
                         ) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(style.gap)) {
                                 row.icon?.let { OrchelIcon(it, style) }
                                 BasicText(row.label, Modifier.weight(1f), style = style.text)
                                 // A check place only when the item has `selected`; the mark shows while it is on.
-                                if (row.selected != null) OrchelIcon("check", style, Modifier.alpha(if (row.selected) 1f else 0f))
+                                if (row.selected != null) OrchelIcon(iconRole("check"), style, Modifier.alpha(if (row.selected) 1f else 0f))
                             }
                         }
                     }
                 }
                 Spacer(Modifier.height(container.paddingY))
                 val cancel = recipe.part("cancel")
-                OrchelTarget(recipe, "cancel", onClick = model.cancel, modifier = Modifier.fillMaxWidth()) {
+                OrchelTarget(recipe, "cancel", onClick = model.cancel, modifier = Modifier.fillMaxWidth().targetLooks(cancel, "cancel")) {
                     BasicText(model.cancelLabel, Modifier.fillMaxWidth(), style = cancel.text.copy(textAlign = TextAlign.Center))
                 }
             }

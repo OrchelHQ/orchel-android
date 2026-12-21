@@ -5,6 +5,8 @@ import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.a2ui.compose.runtime.A2uiProperty
 import androidx.a2ui.compose.ui.catalog.A2uiBasicCatalogV1
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
+import com.orchel.catalog.LocalOrchelDark
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.aspectRatio
@@ -24,6 +26,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import com.orchel.catalog.PartStyle
 import com.orchel.catalog.Recipe
+import com.orchel.catalog.style.StyledImage
+import com.orchel.catalog.style.styleObject
 
 /**
  * An `Image` whose `url` may be a path (catalog-gaps), for every pack: AndroidX's own `Image` waits
@@ -37,6 +41,16 @@ import com.orchel.catalog.Recipe
 @Composable
 internal fun A2uiComponentScope.boundImage(image: A2uiBasicCatalogV1.Image, properties: A2uiComponentProperties, modifier: Modifier) {
     val companion = A2uiBasicCatalogV1.Image
+    // census-batch-3: in the dark appearance the picture is `urlDark` where the Image names one (a drawn effect's dark drawing).
+    val dark = LocalOrchelDark.current ?: isSystemInDarkTheme()
+    val darkUrl = if (dark && properties.contains(ImageLook.UrlDark)) properties.get(ImageLook.UrlDark)?.takeIf { it.isNotEmpty() } else null
+    val url = darkUrl ?: properties.bind(companion.UrlProperty).orEmpty()
+    // sdk-style: a styled Image is its box, the picture clipped to its radius over its ground; no variant, aspect or scrim.
+    properties.styleObject()?.let { style ->
+        val muted = properties.contains(ImageLook.Muted) && properties.bind(ImageLook.Muted) == true
+        val fit = contentScaleOf(properties.get(companion.FitProperty) ?: Defaults.imageFit)
+        return StyledImage(url, properties.bind(companion.DescriptionProperty), fit, muted, style, modifier)
+    }
     val look = ImageLook(
         aspect = properties.get(ImageLook.Aspect)?.let(ImageLook::ratioOf),
         muted = properties.contains(ImageLook.Muted) && properties.bind(ImageLook.Muted) == true,
@@ -46,10 +60,10 @@ internal fun A2uiComponentScope.boundImage(image: A2uiBasicCatalogV1.Image, prop
     CompositionLocalProvider(ImageLook.Local provides look) {
         with(image) {
             TypedContent(
-                url = properties.bind(companion.UrlProperty).orEmpty(),
+                url = url,
                 description = properties.bind(companion.DescriptionProperty),
-                fit = properties.get(companion.FitProperty) ?: A2uiBasicCatalogV1.Image.Fit.Default,
-                variant = properties.get(companion.VariantProperty) ?: A2uiBasicCatalogV1.Image.Variant.Default,
+                fit = properties.get(companion.FitProperty) ?: Defaults.imageFit,
+                variant = properties.get(companion.VariantProperty) ?: Defaults.imageVariant,
                 accessibility = properties.bind(companion.AccessibilityProperty),
                 modifier = modifier,
             )
@@ -73,8 +87,10 @@ class ImageLook(val aspect: Float?, val muted: Boolean, val scrim: ImageScrim, v
     /** The picture's frame: the variant's ([imageFrame]), or with an aspect its width and the aspect's height. */
     fun frame(part: PartStyle): Modifier {
         val ratio = aspect ?: return Modifier.imageFrame(part)
-        val width = if (!variantWritten || part.width == Dp.Unspecified) Modifier.fillMaxWidth() else Modifier.width(part.width)
-        return width.aspectRatio(ratio)
+        val own = variantWritten && part.width != Dp.Unspecified
+        val width = if (!own) Modifier.fillMaxWidth() else Modifier.width(part.width)
+        // Its height is the aspect's, its own; its width is its own where the variant gives one (renderer-parity).
+        return Modifier.ownSize(width = own, height = true).then(width).aspectRatio(ratio)
     }
 
     /** The picture's colour filter: grey when muted. */
@@ -97,11 +113,12 @@ class ImageLook(val aspect: Float?, val muted: Boolean, val scrim: ImageScrim, v
 
         val Aspect = A2uiProperty.stringEnum("aspect", listOf("1:1", "4:3", "3:2", "16:9", "3:4", "9:16"), false, "Fixes the box's shape; fit fills it.")
         val Muted = A2uiProperty.dynamicBoolean("muted", false, "Desaturated and dimmed; the description is unchanged.")
+        val UrlDark = A2uiProperty.string("urlDark", false, "The picture in the dark appearance; absent, `url` in both.")
         val Scrim = A2uiProperty.stringEnum("scrim", ImageScrim.entries.map { it.wire }, false, "A gradient for text placed over the picture: none, bottom or full.")
 
         /** [declared] with the catalog-range properties added. */
         fun properties(declared: List<A2uiProperty<*>>): List<A2uiProperty<*>> =
-            declared.filterNot { it.key in setOf(Aspect.key, Muted.key, Scrim.key) } + listOf(Aspect, Muted, Scrim)
+            declared.filterNot { it.key in setOf(Aspect.key, Muted.key, Scrim.key, UrlDark.key) } + listOf(Aspect, Muted, Scrim, UrlDark)
 
         /** `"16:9"` as 16/9; null when it is not two positive whole numbers. */
         fun ratioOf(wire: String): Float? {

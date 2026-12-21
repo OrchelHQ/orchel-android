@@ -1,5 +1,10 @@
 package com.orchel.catalog.orchel.g4
 
+import com.orchel.catalog.with
+import com.orchel.catalog.textLook
+import com.orchel.catalog.surfaceLook
+import com.orchel.catalog.reportLooks
+import com.orchel.catalog.icons.iconRole
 import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -32,13 +37,15 @@ internal object OrchelAudioPlayer : AudioPlayerComponent() {
         val title = recipe.part("title")
         val status = recipe.part("controlsStatus")
         Column(
-            modifier.fillMaxWidth().semantics { isTraversalGroup = true }.partSurface(panel).padding(horizontal = panel.paddingX, vertical = panel.paddingY),
+            modifier.fillMaxWidth().semantics { isTraversalGroup = true }.partSurface(panel)
+                .reportLooks { listOf(panel.surfaceLook("controls", inset = true)) }
+                .padding(horizontal = panel.paddingX, vertical = panel.paddingY),
             verticalArrangement = Arrangement.spacedBy(panel.gap),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(title.gap)) {
-                OrchelG4Icon("musicNote", icon.content, icon.iconSize)
-                OrchelG4Text(model.description ?: "Audio", title.type, title.content, Modifier.weight(1f))
-                OrchelG4Text(G4Strings.status(model.playback.status), status.type, status.content, Modifier.politeStatus())
+                OrchelG4Icon(iconRole("musicNote"), icon.content, icon.iconSize)
+                OrchelG4Text(model.description ?: "Audio", title.type, title.content, Modifier.weight(1f).reportLooks { listOf(title.textLook("title")) })
+                OrchelG4Text(G4Strings.status(model.playback.shown), status.type, status.content, Modifier.politeStatus())
             }
             OrchelMediaControls(model.playback, recipe)
         }

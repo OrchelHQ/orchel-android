@@ -62,7 +62,6 @@ enum class Finding {
      * templates included): an orphan, which A2UI 1.0 refuses in strict mode (a2ui-conformance).
      */
     GRAPH_UNREACHABLE,
-    BUDGET_NODES,
     BUDGET_DEPTH,
     BINDING_UNDECLARED,
     BINDING_DESTINATION,
@@ -81,6 +80,8 @@ enum class Finding {
     FLOW_TARGET_UNKNOWN,
     /** Raised on the device: a push beyond the flow's back stack bound. */
     FLOW_STACK_LIMIT,
+    /** Raised on the device: a navigate, switch, replace or declared `after` to a route that is off (screen-availability). */
+    FLOW_ROUTE_OFF,
     /**
      * An expression over the bounds (more than 64 calls, nesting deeper than 8), or a scope with more
      * than 16 computed paths (expressions-and-local-actions).
@@ -127,6 +128,17 @@ enum class Finding {
     PROPERTY_DEPENDS,
     /** catalog-range: a component outside the slots it may sit in (`onlyIn`), or needing a root Scaffold slot the surface lacks (`rootHas`). */
     SLOT_PLACEMENT,
+    /**
+     * style-vocabulary (base@14): a component holds a property its `style` or `look` replaces (`if` with
+     * `excludes`): a Row with `style` and `spacing`. The platform's finding names both; the device's
+     * verdict carries the code alone, as every finding does.
+     */
+    PROPERTY_EXCLUDES,
+    /**
+     * t3-gaps (base@14, re-sealed): a part slot names a type its rule does not list (`part` with `is`
+     * and `holding`): a TopAppBar's `leading` that is a Text, or a Button holding a Text.
+     */
+    LEADING_PART,
 }
 
 /**
@@ -254,7 +266,6 @@ object EnvelopeValidator {
         if (components.any { (id, component) -> component["component"].asString() == BaseProfile.SCAFFOLD && id != BaseProfile.ROOT_COMPONENT_ID }) {
             return Verdict.of(Finding.SCAFFOLD_NOT_ROOT)
         }
-        if (components.size > BaseProfile.Budgets.GRAPH_NODES) return Verdict.of(Finding.BUDGET_NODES)
         for (component in components.values) {
             if (CatalogRefs.children(component).any { it !in components }) return Verdict.of(Finding.GRAPH_DANGLING)
         }
@@ -555,6 +566,8 @@ object EnvelopeValidator {
         val rule = BaseProfile.components[type] ?: return false
         if (!component.keys.all { it == "id" || it == "component" || it in rule.properties }) return false
         if (!rule.required.all { it in component }) return false
+        // style-vocabulary: `atLeastOne` is a required property with an alternative (a Row's children, or its style), judged as one.
+        if (BaseProfile.crossRules.any { it is BaseProfile.CrossRule.AtLeastOne && it.component == type && it.properties.none(component::containsKey) }) return false
         val shown = BaseProfile.displayedInputs(component)
         return rule.properties.all { (key, propertyRule) ->
             val value = component[key] ?: return@all true
@@ -594,7 +607,7 @@ object EnvelopeValidator {
     private fun isValidProperty(value: JsonElement, rule: BaseProfile.PropertyRule, surfaceId: String, actions: DeclaredActions): Boolean = when (rule) {
         is BaseProfile.PropertyRule.Enum -> value.asString()?.let { it in rule.values } ?: (rule.allowBinding && isPathBinding(value, allowRelative = true))
         is BaseProfile.PropertyRule.BindableText ->
-            value.asString()?.let { it.length <= rule.maxLength && (rule.pattern == null || pattern(rule.pattern).matches(it)) }
+            value.asString()?.let { it.length in rule.minLength..rule.maxLength && (rule.pattern == null || pattern(rule.pattern).matches(it)) }
                 ?: (isPathBinding(value, allowRelative = true) || (rule.allowCall && Expressions.isCall(value)))
         is BaseProfile.PropertyRule.LiteralString ->
             value.asString()?.let { it.length in rule.minLength..rule.maxLength && (rule.pattern == null || pattern(rule.pattern).matches(it)) } ?: false
@@ -606,7 +619,7 @@ object EnvelopeValidator {
             isBoolean(value) || isPathBinding(value, allowRelative = true) || (rule.allowCall && Expressions.isCall(value))
         is BaseProfile.PropertyRule.MediaUrl ->
             value.asString()?.let { media.problem(it, rule.sources) == null } ?: (rule.allowBinding && isPathBinding(value, allowRelative = true))
-        BaseProfile.PropertyRule.Icon -> value.asString() in BaseProfile.iconNames
+        BaseProfile.PropertyRule.Icon -> value.asString()?.let(BaseProfile::isIconName) == true
         is BaseProfile.PropertyRule.ObjectList -> if (value is JsonObject) rule.allowBinding && isLeafBinding(value, BaseProfile.OPTIONS_KEYS) else (value as? JsonArray)?.let { items ->
             items.size in rule.minItems..rule.maxItems && items.all { item ->
                 val entry = item as? JsonObject ?: return@all false
@@ -619,7 +632,8 @@ object EnvelopeValidator {
         BaseProfile.PropertyRule.ComponentId -> value.asString()?.let(BaseProfile.componentIdPattern::matches) ?: false
         BaseProfile.PropertyRule.Weight -> (value as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull?.let { it > 0 && it <= 10 } ?: false
         BaseProfile.PropertyRule.ChildList -> when (value) {
-            is JsonArray -> value.isNotEmpty() && value.size <= 32 &&
+            // child-list-uncapped: any number of children, bounded by the download and the depth alone.
+            is JsonArray -> value.isNotEmpty() &&
                 value.all { it.asString()?.let(BaseProfile.componentIdPattern::matches) ?: false }
             is JsonObject -> value.keys == setOf("componentId", "path") &&
                 value["componentId"].asString()?.let(BaseProfile.componentIdPattern::matches) == true &&
@@ -631,6 +645,8 @@ object EnvelopeValidator {
         // catalog-range: a literal object of optional kinded fields (`ListItem.swipe`), never a binding.
         is BaseProfile.PropertyRule.Object -> value is JsonObject && A2ui.PATH !in value && A2ui.CALL !in value &&
             value.keys.all { it in rule.fields } && value.all { (field, v) -> isValidProperty(v, rule.fields.getValue(field), surfaceId, actions) }
+        // style-vocabulary: the catalog's own definition decides; a binding, a call or a size map is no key of it.
+        is BaseProfile.PropertyRule.Style -> StyleSchema.accepts(rule.def, value)
     }
 
     private val patterns = HashMap<String, Regex>()

@@ -31,6 +31,7 @@ import androidx.compose.ui.semantics.collectionInfo
 import androidx.compose.ui.semantics.collectionItemInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.layout.size
+import com.orchel.catalog.heightWithFloor
 import com.orchel.catalog.partSurface
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -95,6 +96,8 @@ internal object OrchelTabs : TabsComponent() {
                             val item = recipe("Tabs", states = setOf(if (isSelected) "selected" else "unselected"))
                             val style = item.part("tabs", step)
                             val focused = item.with("focused").part("tabs", step)
+                            // The size's `height`, never under the touch floor (`minHeight`).
+                            val tall = style.heightWithFloor
                             val underline = item.part("tabsIndicator")
                             val interactions = remember { MutableInteractionSource() }
                             UnstyledTabItem(
@@ -103,14 +106,14 @@ internal object OrchelTabs : TabsComponent() {
                                     // The tab's name is its title, with "new" when it carries a badge (TabsContract).
                                     .semantics { collectionItemInfo = CollectionItemInfo(0, 1, i, 1); if (tab.badge) contentDescription = model.name(i) }
                                     .focusRing(interactions, width = focused.focusRingWidth, color = focused.focusRing, offset = -focused.focusRingWidth)
-                                    .heightIn(min = style.minHeight),
+                                    .heightIn(min = tall),
                                 activateOnFocus = false,
                                 indication = item.indication("tabs"),
                                 interactionSource = interactions,
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Box(
-                                    Modifier.fillMaxWidth().heightIn(min = style.minHeight).padding(horizontal = style.paddingX),
+                                    Modifier.fillMaxWidth().heightIn(min = tall).padding(horizontal = style.paddingX),
                                     contentAlignment = Alignment.BottomCenter,
                                 ) {
                                     // The indicator is the label's width (brief, Tabs), at the tab's foot on the rule.
@@ -119,7 +122,7 @@ internal object OrchelTabs : TabsComponent() {
                                             .drawBehind {
                                                 if (isSelected) drawRect(underline.background, topLeft = Offset(0f, size.height - underline.height.toPx()), size = Size(size.width, underline.height.toPx()))
                                             }
-                                            .padding(vertical = style.paddingY + (style.minHeight - style.type.lineHeightDp() - style.paddingY * 2).coerceAtLeast(0.dp) / 2), // layout: the gutter's arithmetic, no size of its own
+                                            .padding(vertical = style.paddingY + (tall - style.type.lineHeightDp() - style.paddingY * 2).coerceAtLeast(0.dp) / 2), // layout: the gutter's arithmetic, no size of its own
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         // catalog-range: the icon above the title, the badge's dot on the icon (or beside the title without one).

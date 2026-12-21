@@ -1,5 +1,9 @@
 package com.orchel.catalog.orchel.g3
 
+import com.orchel.catalog.overlay.overlayPanel
+import com.orchel.catalog.surfaceLook
+import com.orchel.catalog.reportLooks
+import com.orchel.catalog.overlay.OpensWhenDrawnOpen
 import androidx.a2ui.compose.runtime.A2uiComponentProperties
 import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.a2ui.compose.ui.A2uiComponent
@@ -38,6 +42,7 @@ internal object OrchelPopover : A2uiComponent {
         val triggerId = properties.get(G3Properties.trigger) ?: return
         val contentId = properties.get(G3Properties.content) ?: return
         var open by rememberSaveable { mutableStateOf(false) }
+        OpensWhenDrawnOpen { open = true }
         val trigger = rememberOverlayTrigger()
         TriggerChild(triggerId, trigger, onActivate = { open = true }, expanded = open, onCollapse = { open = false }, modifier = modifier)
 
@@ -50,6 +55,8 @@ internal object OrchelPopover : A2uiComponent {
                         .padding(vertical = recipe.part("containerOuter").paddingY)
                         .widthIn(max = container.width)
                         .partPanel(container)
+                        .overlayPanel()
+                        .reportLooks { listOf(container.surfaceLook("container", inset = true)) }
                         .padding(horizontal = container.paddingX, vertical = container.paddingY),
                 ) { G3Child(contentId) }
             }

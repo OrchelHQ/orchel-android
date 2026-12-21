@@ -1,6 +1,7 @@
 package com.orchel.catalog.media
 
 import android.content.Context
+import com.orchel.catalog.OrchelPreviewOnly
 import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.compose.runtime.Composable
@@ -24,6 +25,14 @@ import coil3.compose.AsyncImagePainter
 import coil3.compose.rememberAsyncImagePainter
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.serviceLoaderEnabled
+import coil3.decode.DataSource
+import coil3.decode.ImageSource
+import coil3.fetch.FetchResult
+import coil3.fetch.Fetcher
+import coil3.fetch.SourceFetchResult
+import coil3.request.Options
+import okio.Buffer
+import okio.source
 import com.orchel.core.media.MediaPolicy
 import com.orchel.core.plugin.DeviceFiles
 import java.io.File
@@ -43,7 +52,12 @@ class OrchelMedia private constructor(context: Context, val http: OrchelMediaHtt
 
     val imageLoader: ImageLoader = ImageLoader.Builder(app)
         .serviceLoaderEnabled(false)
-        .components { add(OkHttpNetworkFetcherFactory(callFactory = { http.images })) }
+        .components {
+            add(OkHttpNetworkFetcherFactory(callFactory = { http.images }))
+            add(SampleFetcher.Factory(), MediaModel.Sample::class)
+            add(PictureFetcher.Factory(), MediaModel.Picture::class)
+            add(PictureKeyer(), MediaModel.Picture::class)
+        }
         .diskCache(null)
         .build()
 
@@ -75,6 +89,72 @@ class OrchelMedia private constructor(context: Context, val http: OrchelMediaHtt
 }
 
 /**
+ * A preview's sample picture ([MediaModel.Sample]), read from its file into memory and decoded from
+ * there, so it decodes the same way everywhere a preview draws (on the JVM's native graphics, which has
+ * no `ImageDecoder`, as on a device). A sample is a design-time picture of a few hundred kilobytes.
+ */
+private class SampleFetcher(private val sample: MediaModel.Sample, private val options: Options) : Fetcher {
+    override suspend fun fetch(): FetchResult = SourceFetchResult(
+        source = ImageSource(Buffer().apply { sample.file.source().use { writeAll(it) } }, options.fileSystem),
+        mimeType = null,
+        dataSource = DataSource.DISK,
+    )
+
+    class Factory : Fetcher.Factory<MediaModel.Sample> {
+        override fun create(data: MediaModel.Sample, options: Options, imageLoader: ImageLoader): Fetcher = SampleFetcher(data, options)
+    }
+}
+
+/**
+ * A release's picture ([MediaModel.Picture]; release-pictures): its bytes read from the release on
+ * Coil's own thread, checked by the core (hash, chunks joined, type), and decoded by Coil downsampled to
+ * the size it is drawn at. Its original size in pixels is kept on the model, read from the picture's
+ * header, so the drawing takes its intrinsic size in dp from the release's scale. A picture that is no
+ * longer held, or fails its check, is an error and the component draws its placeholder.
+ */
+private class PictureFetcher(private val picture: MediaModel.Picture, private val options: Options) : Fetcher {
+    override suspend fun fetch(): FetchResult {
+        val bytes = picture.asset.read() ?: throw java.io.IOException("picture not held")
+        if (picture.pixels == null) {
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outWidth > 0 && bounds.outHeight > 0) picture.pixels = androidx.compose.ui.unit.IntSize(bounds.outWidth, bounds.outHeight).also { PictureSizes.put(picture.asset.sha256, it) }
+        }
+        return SourceFetchResult(
+            source = ImageSource(Buffer().write(bytes), options.fileSystem),
+            mimeType = picture.asset.type,
+            dataSource = DataSource.DISK,
+        )
+    }
+
+    class Factory : Fetcher.Factory<MediaModel.Picture> {
+        override fun create(data: MediaModel.Picture, options: Options, imageLoader: ImageLoader): Fetcher = PictureFetcher(data, options)
+    }
+}
+
+/**
+ * The original size in pixels of each release picture read, by its whole hash (the memory cache's key):
+ * a picture drawn from the cache takes its intrinsic size from it, whatever model read it. Bounded.
+ */
+private object PictureSizes {
+    private const val MAX = 512
+    private val sizes = object : LinkedHashMap<String, androidx.compose.ui.unit.IntSize>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, androidx.compose.ui.unit.IntSize>?): Boolean = size > MAX
+    }
+
+    @Synchronized fun get(sha256: String): androidx.compose.ui.unit.IntSize? = sizes[sha256]
+
+    @Synchronized fun put(sha256: String, pixels: androidx.compose.ui.unit.IntSize) {
+        sizes[sha256] = pixels
+    }
+}
+
+/** A release picture's memory-cache key: its whole hash, never its name. */
+private class PictureKeyer : coil3.key.Keyer<MediaModel.Picture> {
+    override fun key(data: MediaModel.Picture, options: Options): String = "orchel-picture:${data.asset.sha256}"
+}
+
+/**
  * What a media URL loads once the rule and the host's assets have admitted it: an asset's
  * resource, or an allowlisted https URL. Built only by [resolveMedia]; never from a raw string.
  */
@@ -90,6 +170,24 @@ sealed interface MediaModel {
     data class Remote(val url: String) : MediaModel {
         override val uri: Uri get() = Uri.parse(url)
     }
+
+    /**
+     * A picture the active release carries (release-pictures); [pixels] is its original size once read,
+     * by this model's fetch or by any fetch of the same bytes ([PictureSizes]): a memory-cache hit, keyed
+     * by the hash alone, runs no fetch.
+     */
+    class Picture(val asset: ReleaseAsset) : MediaModel {
+        @Volatile var pixels: androidx.compose.ui.unit.IntSize? = null
+            get() = field ?: PictureSizes.get(asset.sha256)
+        override val uri: Uri get() = Uri.parse("orchel-asset://${asset.name}")
+        override fun equals(other: Any?): Boolean = other is Picture && other.asset == asset
+        override fun hashCode(): Int = asset.hashCode()
+    }
+
+    /** A design-time sample picture a preview registered ([OrchelAssets.withSamples]): a local file, no request. */
+    data class Sample(val file: File) : MediaModel {
+        override val uri: Uri get() = Uri.fromFile(file)
+    }
 }
 
 /**
@@ -99,9 +197,37 @@ sealed interface MediaModel {
 fun resolveMedia(url: String?, assets: OrchelAssets, sources: Set<MediaSource> = MediaSource.FETCHED, policy: MediaPolicy = MediaPolicy.DEFAULT): MediaModel? =
     when (val ref = url?.let { policy.admit(it, sources) }) {
         is MediaRef.Asset -> assets.resolve(ref.name)?.let(MediaModel::Resource)
+            ?: assets.picture(ref.name)?.let(MediaModel::Picture)
+            ?: assets.sample(ref.name)?.let(MediaModel::Sample)
         is MediaRef.Remote -> MediaModel.Remote(ref.url)
         null -> null
     }
+
+/** True in a preview drawn at rest ([MediaAtRest]); false on a device. */
+private val LocalMediaAtRest = staticCompositionLocalOf { false }
+
+/**
+ * [content]'s video and audio drawn at rest (native preview): paused at the start, position 0, no
+ * duration, the controls as before the first play, and no player created, so nothing is read from the
+ * network or a file. A source the media rule refuses is still drawn as refused. For the render worker,
+ * whose picture must not depend on a stream; a device plays as it always does.
+ */
+@OrchelPreviewOnly
+@Composable
+fun MediaAtRest(content: @Composable () -> Unit) {
+    androidx.compose.runtime.CompositionLocalProvider(LocalMediaAtRest provides true, content = content)
+}
+
+/**
+ * Whether [url] is drawn at rest ([MediaAtRest]): the media rule admits it, so a device would make a
+ * player for it. An asset counts whether or not the preview holds it: a preview has sample pictures,
+ * never the app's compiled video and audio. False outside a preview at rest.
+ */
+@Composable
+internal fun playsAtRest(url: String?, sources: Set<MediaSource>): Boolean {
+    if (!LocalMediaAtRest.current) return false
+    return remember(url, sources) { url != null && MediaPolicy.DEFAULT.admit(url, sources) != null }
+}
 
 /** An image as a component draws it: the [painter] (null when refused) and where loading stands. */
 class MediaImage(val painter: Painter?, private val state: State<AsyncImagePainter.State>?) {
@@ -133,9 +259,13 @@ fun rememberMediaImage(url: String?, sources: Set<MediaSource> = MediaSource.FET
     val data: Any = when (model) {
         is MediaModel.Resource -> model.resId
         is MediaModel.Remote -> model.url
+        is MediaModel.Sample -> model
+        is MediaModel.Picture -> model
     }
     val painter = rememberAsyncImagePainter(model = data, imageLoader = OrchelMedia.get(context).imageLoader)
-    return MediaImage(painter, painter.state.collectAsState())
+    val density = androidx.compose.ui.platform.LocalDensity.current.density
+    val drawn = if (model is MediaModel.Picture) remember(painter, model, density) { ScaledPicture(painter, model, density) } else painter
+    return MediaImage(drawn, painter.state.collectAsState())
 }
 
 /**
@@ -161,10 +291,43 @@ val LocalOrchelFiles = staticCompositionLocalOf<DeviceFiles?> { null }
  */
 @Composable
 fun rememberMediaPlayer(url: String?, sources: Set<MediaSource> = MediaSource.FETCHED): Player? {
+    if (LocalMediaAtRest.current) return null
     val assets = LocalOrchelAssets.current
     val context = LocalContext.current
-    val model = remember(url, sources, assets) { resolveMedia(url, assets, sources) } ?: return null
+    val model = remember(url, sources, assets) { resolveMedia(url, assets, sources) }?.takeIf { it !is MediaModel.Picture } ?: return null
     val player = remember(model) { OrchelMedia.get(context).player(model) }
     DisposableEffect(player) { onDispose { player.release() } }
     return player
+}
+
+/**
+ * A release picture's painter with its intrinsic size in dp (release-pictures): its original pixels
+ * over its scale, whatever size Coil decoded it at; until those are known, the loading painter's own.
+ */
+private class ScaledPicture(private val painter: Painter, private val picture: MediaModel.Picture, private val density: Float) : Painter() {
+    private var alpha = 1f
+    private var colorFilter: androidx.compose.ui.graphics.ColorFilter? = null
+
+    override val intrinsicSize: androidx.compose.ui.geometry.Size
+        get() {
+            val inner = painter.intrinsicSize
+            val pixels = picture.pixels ?: return inner
+            if (inner == androidx.compose.ui.geometry.Size.Unspecified) return inner
+            val scale = picture.asset.scale.toFloat()
+            return androidx.compose.ui.geometry.Size(pixels.width / scale * density, pixels.height / scale * density)
+        }
+
+    override fun applyAlpha(alpha: Float): Boolean {
+        this.alpha = alpha
+        return true
+    }
+
+    override fun applyColorFilter(colorFilter: androidx.compose.ui.graphics.ColorFilter?): Boolean {
+        this.colorFilter = colorFilter
+        return true
+    }
+
+    override fun androidx.compose.ui.graphics.drawscope.DrawScope.onDraw() {
+        with(painter) { draw(size, alpha, colorFilter) }
+    }
 }

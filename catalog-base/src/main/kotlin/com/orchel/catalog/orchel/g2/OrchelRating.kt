@@ -1,5 +1,8 @@
 package com.orchel.catalog.orchel.g2
 
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.foundation.Image
+import com.orchel.catalog.icons.roleIcon
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -54,16 +57,15 @@ internal object OrchelRating : RatingComponent() {
                             .then(if (model.readOnly) Modifier else Modifier.pointerInput(model) { detectTapGestures { model.rate(index + 1) } }),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Glyph(
-                            when {
-                                fill >= 1f -> "star"
-                                fill > 0f -> "starHalf"
-                                else -> "starOff"
-                            },
-                            if (fill > 0f) stars.content else empty.content,
-                            size = stars.iconSize,
-                            filled = fill > 0f,
-                        )
+                        // A rated star is the role's filled partner where the release has one, else its own paths filled.
+                        val star = when {
+                            fill >= 1f -> "star"
+                            fill > 0f -> "starHalf"
+                            else -> "starOff"
+                        }
+                        roleIcon(star, filled = fill > 0f, fillOpen = fill > 0f)?.let {
+                            Image(it, contentDescription = null, colorFilter = ColorFilter.tint(if (fill > 0f) stars.content else empty.content), modifier = Modifier.size(stars.iconSize))
+                        }
                     }
                 }
             }

@@ -119,7 +119,19 @@ private fun colorsOf(roles: Map<String, String>) = OrchelColors(
         soft = roles.role("chart.soft"),
     ),
     rating = roles.role("rating"),
+    avatar = OrchelColorsAvatar(
+        color1 = roles.avatar(1), color2 = roles.avatar(2), color3 = roles.avatar(3), color4 = roles.avatar(4),
+        color5 = roles.avatar(5), color6 = roles.avatar(6), color7 = roles.avatar(7), color8 = roles.avatar(8),
+        color9 = roles.avatar(9), color10 = roles.avatar(10), color11 = roles.avatar(11), color12 = roles.avatar(12),
+    ),
 )
+
+/** reach-fit: the avatar palette's role `avatar.<n>`, when the pack names it. */
+private fun Map<String, String>.avatar(n: Int): OrchelAvatarColors? {
+    val fill = get("avatar.$n.fill") ?: return null
+    val content = get("avatar.$n.content") ?: return null
+    return OrchelAvatarColors(colorOf(fill), colorOf(content))
+}
 
 private val genericFamilies = mapOf(
     "sans-serif" to FontFamily.SansSerif,
@@ -135,28 +147,66 @@ private val genericFamilies = mapOf(
  * next, then to the system's, and nothing fails. A generic name ends the list. A font file never
  * ships in a bundle. Read once per pack, with its tokens and recipes, so each style's family is built
  * once; which project file draws is decided when the text draws, so this reads no file.
+ *
+ * [italic] (census-batch-2) adds each family's italic faces where it has them: the project's italic
+ * entries of the family's name (a carried family's too, the compiled set being upright; a project
+ * italic of a family with none draws its upright project file, claiming italic, so nothing slants
+ * it), a registered or device font's italic. Each italic list ends in the family's own upright files
+ * claiming italic: Compose's matcher keeps to the style asked for, and a list of italic faces that all
+ * fail to load would draw the platform's default italic. A family with no italic face so draws
+ * upright: the text style asks for no synthesised slant
+ * ([com.orchel.catalog.style.styledTextStyle]), and the design check refuses italic in such a family.
+ *
+ * [size] (text-conformance) is the text's size: a family with an optical size axis (Inter, Fraunces, a
+ * project's own) draws at it, its letters cut for the size they are read at, as the canvas and iOS draw
+ * it. The size as written, not scaled by the person's text size, so words keep their proportions as they
+ * grow. Null, or a family held at one optical size ("Inter Display"), changes nothing.
  */
-internal fun fontFamilyOf(names: List<String>, weight: FontWeight): FontFamily {
+internal fun fontFamilyOf(names: List<String>, weight: FontWeight, italic: Boolean = false, size: Float? = null): FontFamily {
     val named = names.takeWhile { it !in genericFamilies }
     if (named.isEmpty()) return genericFamilies[names.firstOrNull()] ?: FontFamily.Default
-    return FontFamily(named.flatMap { fontsOf(it, weight) })
+    return FontFamily(named.flatMap { fontsOf(it, weight, italic, size) })
 }
 
-private fun fontsOf(name: String, weight: FontWeight): List<Font> {
+private fun fontsOf(name: String, weight: FontWeight, italic: Boolean = false, size: Float? = null): List<Font> {
     carriedFontResources[name]?.let { resource ->
         val carried = BaseProfile.fonts.getValue(name)
-        return compiledFonts(resource, weight, carried.minWeight..carried.maxWeight, carried.axes)
+        val axes = if (size != null && name in opticalFamilies) mapOf(OPTICAL_SIZE to size) + carried.axes else carried.axes
+        val upright = compiledFonts(resource, weight, carried.minWeight..carried.maxWeight, axes)
+        // Its italic is a project entry of the carried family's name (census-batch-2: the compiled set is upright),
+        // then its upright files claiming italic, so a family with no italic draws upright and never the platform's italic.
+        val slanted = if (italic) {
+            weightsFor(weight).map { ProjectFont(name, FontWeight(it), FontStyle.Italic, size) } +
+                compiledFonts(resource, weight, carried.minWeight..carried.maxWeight, axes, FontStyle.Italic)
+        } else {
+            emptyList()
+        }
+        return slanted + upright
     }
     // The project's file first, so a host registering the same name never draws over it (project-fonts, decision 5).
-    val project = weightsFor(weight).map { ProjectFont(name, FontWeight(it)) }
-    OrchelFonts.resourceOf(name)?.let { return project + compiledFonts(it, weight, FULL_WEIGHT_AXIS) }
-    return project + Font(DeviceFontFamilyName(name), weight)
+    val project = weightsFor(weight).map { ProjectFont(name, FontWeight(it), size = size) }
+    val projectItalic = if (italic) weightsFor(weight).map { ProjectFont(name, FontWeight(it), FontStyle.Italic, size) } else emptyList()
+    OrchelFonts.resourceOf(name)?.let {
+        // A file with no such axis ignores it.
+        val axes = if (size != null) mapOf(OPTICAL_SIZE to size) else emptyMap()
+        val claimed = if (italic) compiledFonts(it, weight, FULL_WEIGHT_AXIS, axes, FontStyle.Italic) else emptyList()
+        return projectItalic + claimed + project + compiledFonts(it, weight, FULL_WEIGHT_AXIS, axes)
+    }
+    val device = if (italic) listOf(Font(DeviceFontFamilyName(name), weight, FontStyle.Italic)) else emptyList()
+    return projectItalic + project + device + Font(DeviceFontFamilyName(name), weight)
 }
+
 
 /** [weight] and each hundred: a drawer's change of weight then finds a font of the same name at it. */
 private fun weightsFor(weight: FontWeight): List<Int> = (listOf(weight.weight) + WEIGHT_STOPS).distinct()
 
 private val FULL_WEIGHT_AXIS = 1..1000
+
+/** The optical size axis's tag. */
+internal const val OPTICAL_SIZE = "opsz"
+
+/** The carried families whose file has the axis (held to the files by FontSetTest). */
+internal val opticalFamilies = setOf("Inter", "Inter Display", "Fraunces")
 
 /** What a drawer can ask of a style it was given: `copy(fontWeight = ...)`, for a heading cell or a current step. */
 private val WEIGHT_STOPS = (100..1000 step 100).toList()
@@ -169,12 +219,12 @@ private val WEIGHT_STOPS = (100..1000 step 100).toList()
  * Display" is the Inter file at an optical size of 32 (design-foundations). OptionalLocal because a resource that fails to load moves on to the next name
  * where Blocking would throw into the draw.
  */
-private fun compiledFonts(resource: Int, weight: FontWeight, axis: IntRange, fixed: Map<String, Float> = emptyMap()): List<Font> =
+private fun compiledFonts(resource: Int, weight: FontWeight, axis: IntRange, fixed: Map<String, Float> = emptyMap(), style: FontStyle = FontStyle.Normal): List<Font> =
     weightsFor(weight).map { requested ->
         Font(
             resId = resource,
             weight = FontWeight(requested),
-            style = FontStyle.Normal,
+            style = style,
             loadingStrategy = FontLoadingStrategy.OptionalLocal,
             variationSettings = FontVariation.Settings(
                 FontVariation.weight(requested.coerceIn(axis)),
@@ -183,15 +233,19 @@ private fun compiledFonts(resource: Int, weight: FontWeight, axis: IntRange, fix
         )
     }
 
-/** [this] over [base], which keeps what a pack does not set (Material's line-height style, for its drawers). */
+/**
+ * [this] over [base], which keeps what a pack does not set (Material's line-height style, for its drawers),
+ * its line-height style made to hold the line height where the font is taller ([lineHeightStyleOf]).
+ */
 internal fun PackTextStyle.toTextStyle(base: TextStyle): TextStyle {
     val weight = FontWeight(fontWeight)
     return base.copy(
-        fontFamily = fontFamilyOf(fontFamily, weight),
+        fontFamily = fontFamilyOf(fontFamily, weight, size = fontSize.toFloat()),
         fontSize = fontSize.sp,
         lineHeight = lineHeight.sp,
         fontWeight = weight,
         letterSpacing = letterSpacing.sp,
+        lineHeightStyle = lineHeightStyleOf(base.lineHeightStyle, fontFamily, fontSize, lineHeight),
     )
 }
 

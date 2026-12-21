@@ -15,9 +15,11 @@ import org.gradle.api.tasks.TaskProvider
  * `ai.orchel.host` (release-hosts): what an app's Android host needs from Orchel to build, in one plugin
  * applied after `com.android.application`, so a host written once never changes for a store build.
  *
- * - **Seed and pins**, in every build: the newest signed bundle of the app's profile as the assets
- *   `orchel/seed.bundle` and `orchel/seed.sig` ([OrchelHostExtension.seedBundle]), and the project's
- *   signing keys as `signing/keys.json` when it has them.
+ * - **Baseline and pins**, in every build: the release the app carries, from `bundles/<profile>/baseline`
+ *   in the baseline's layout, as the assets `orchel/baseline/` with the parts an Android device reads,
+ *   each checked against its hash ([OrchelHostExtension.baseline], [PrepareBaseline]), and the project's
+ *   signing keys as `signing/keys.json` when it has them. A release build (any build type that is not
+ *   debuggable) always carries a baseline and fails without one, naming the missing index.
  * - **Build inputs**, with `-Porchel.buildInputs=<file>` or `ORCHEL_BUILD_INPUTS` (a path relative to the
  *   host's Gradle root, or absolute; `orchel.build-inputs/1`): the application ID, version code and name
  *   on the default config, the upload key as every release build type's signing config (passwords read
@@ -41,10 +43,8 @@ class OrchelHostPlugin : Plugin<Project> {
                 ((JsonSlurper().parseText(text) as? Map<*, *>)?.get("profile") as? String)?.takeIf { it.isNotBlank() }
             },
         )
-        host.bundles.convention(host.appDirectory.dir(host.profile.map { "bundles/$it" }))
-        host.seedBundle.convention(
-            host.bundles.map { dir -> dir.asFile.listFiles().orEmpty().any { SIGNED_BUNDLE.matches(it.name) } }.orElse(false),
-        )
+        host.baseline.convention(host.appDirectory.dir(host.profile.map { "bundles/$it/baseline" }))
+        host.shipsBaseline.convention(host.baseline.map { dir -> dir.asFile.resolve("index.json").isFile }.orElse(false))
         host.signingPins.convention(host.appDirectory.file("signing/keys.json"))
         host.fonts.convention(host.appDirectory.file("fonts/fonts.json"))
 
@@ -101,13 +101,16 @@ class OrchelHostPlugin : Plugin<Project> {
             val assets = variant.sources.assets ?: throw GradleException("ai.orchel.host: variant ${variant.name} has no assets")
             val prepared = mutableListOf<TaskProvider<out Task>>()
 
-            if (host.seedBundle.get()) {
-                val seed = project.tasks.register("prepare${name}BundleSeed", PrepareBundleSeed::class.java) {
-                    bundleDirectory.set(host.bundles)
-                    bundleFiles.from(host.bundles)
+            // A release build always carries its release (bundle-parts-forge): without a baseline it fails, naming it.
+            if (host.shipsBaseline.get() || variant.buildType in releaseBuildTypes) {
+                val baseline = project.tasks.register("prepare${name}Baseline", PrepareBaseline::class.java) {
+                    baselineDirectory.set(host.baseline)
+                    // Empty when no profile names a folder, so the task runs and says so instead of
+                    // Gradle failing on the absent value while it snapshots the inputs.
+                    baselineFiles.from(host.baseline.map { listOf(it) }.orElse(emptyList()))
                 }
-                assets.addGeneratedSourceDirectory(seed, PrepareBundleSeed::outputDir)
-                prepared += seed
+                assets.addGeneratedSourceDirectory(baseline, PrepareBaseline::outputDir)
+                prepared += baseline
             }
 
             val keys = project.tasks.register("prepare${name}SigningPins", PrepareSigningPins::class.java) {

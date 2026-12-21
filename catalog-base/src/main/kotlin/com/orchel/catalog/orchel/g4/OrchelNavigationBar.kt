@@ -31,6 +31,7 @@ import androidx.compose.ui.semantics.collectionInfo
 import androidx.compose.ui.semantics.collectionItemInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
 import com.orchel.catalog.LocalOrchelTokens
 import com.orchel.catalog.g1.LocalNavigationInset
 import com.orchel.catalog.g4.NavigationBarComponent
@@ -39,6 +40,11 @@ import com.orchel.catalog.g4.NavigationBarModel
 import com.orchel.catalog.orchel.packShadow
 import com.orchel.catalog.partSurface
 import com.orchel.catalog.recipe
+import com.orchel.catalog.PartLook
+import com.orchel.catalog.reportLooks
+import com.orchel.catalog.surfaceLook
+import com.orchel.catalog.textLook
+import com.orchel.catalog.with
 import com.orchel.catalog.unstyled.focusRing
 
 /**
@@ -64,8 +70,10 @@ internal object OrchelNavigationBar : NavigationBarComponent() {
                 Modifier.fillMaxWidth()
                     .heightIn(min = container.height)
                     .height(IntrinsicSize.Min)
-                    .packShadow(container.elevation, container.shape)
+                    // A bar with no side inset is docked to the bottom edge: its elevation falls upward, on what scrolls under it.
+                    .packShadow(container.elevation, container.shape, upward = outer.paddingX.value == 0f)
                     .partSurface(container)
+                    .reportLooks { listOf(container.surfaceLook("container", inset = true)) }
                     .padding(horizontal = container.paddingX, vertical = container.paddingY)
                     .selectableGroup().semantics { collectionInfo = CollectionInfo(1, count) },
                 verticalAlignment = Alignment.CenterVertically,
@@ -139,7 +147,9 @@ internal object OrchelNavigationBar : NavigationBarComponent() {
                     interactionSource = interactions,
                     indication = recipe.indication("items"),
                 )
-                // The selected destination's pill is the item's own fill (`items` selected), across the row.
+                // The pill's own fill (none in the shipped packs), then the selected destination's: the item's own
+                // fill (`items` selected), across the row.
+                .background(pill.background.takeOrElse { Color.Transparent }, pill.shape)
                 .background(style.background.takeOrElse { Color.Transparent }, style.shape)
                 .padding(horizontal = pill.paddingX, vertical = pill.paddingY),
             verticalAlignment = Alignment.CenterVertically,
@@ -174,13 +184,22 @@ internal object OrchelNavigationBar : NavigationBarComponent() {
                     indication = recipe.indication("items"),
                 )
                 .background(style.background.takeOrElse { Color.Transparent }, style.shape)
+                .reportLooks { listOf(style.surfaceLook("items", shadowed = false).with(style.textLook("items")).with(PartLook("items", glyph = item.icon, source = mapOf("glyph" to "property")))) }
                 // The bar is the recipe's height (62 in `orchel`): the item's `paddingY` gives way while its icon
                 // and label fit inside it, and is kept once large text outgrows it.
                 .insetWhenTaller(inner, style.paddingY),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(style.gap, Alignment.CenterVertically),
         ) {
-            Box {
+            // The icon on the pill's own fill, inset by the padding the pill writes itself (an active indicator
+            // behind the icon; no fill and no padding in the shipped packs). Not the item's `paddingY`, which
+            // `itemsPill` inherits as a detail of `items` and the item has already applied.
+            val pillX = if (recipe.writes("itemsPill", "paddingX")) pill.paddingX else 0.dp // layout: none unless the pill writes its own
+            val pillY = if (recipe.writes("itemsPill", "paddingY")) pill.paddingY else 0.dp // layout: none unless the pill writes its own
+            Box(
+                Modifier.background(pill.background.takeOrElse { Color.Transparent }, pill.shape)
+                    .padding(horizontal = pillX, vertical = pillY),
+            ) {
                 OrchelG4Icon(item.icon, pill.content, pill.iconSize, filled = selected)
                 if (item.badge) {
                     val dot = recipe.part("itemsBadge")

@@ -314,10 +314,13 @@ internal fun <T> TabListScope<T>.Tab(
   indication: Indication? = null,
   interactionSource: MutableInteractionSource? = null,
   contentAlignment: Alignment = Alignment.TopStart,
+  /** After (inside) the tab's selection and role: what may only follow them, such as words said as one. */
+  inner: Modifier = Modifier,
   content: @Composable TabScope.() -> Unit,
 ) = UnstyledTab(
   key = key,
   modifier = modifier,
+  inner = inner,
   enabled = enabled,
   activateOnFocus = activateOnFocus,
   indication = indication,
@@ -335,6 +338,7 @@ internal fun <T> UnstyledTab(
   indication: Indication? = null,
   interactionSource: MutableInteractionSource? = null,
   contentAlignment: Alignment = Alignment.TopStart,
+  inner: Modifier = Modifier,
   content: @Composable TabScope.() -> Unit,
 ) {
   val registry = currentTabListRegistry()
@@ -428,7 +432,8 @@ internal fun <T> UnstyledTab(
         interactionSource = interactionSource,
         enabled = enabled,
         role = Role.Tab,
-      ),
+      )
+      .then(inner),
     contentAlignment = contentAlignment,
   ) {
     tabScope.content()

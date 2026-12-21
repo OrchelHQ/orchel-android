@@ -9,7 +9,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.takeOrElse
-import com.orchel.catalog.icons.OrchelIcons
+import com.orchel.catalog.icons.catalogIcon
 import com.orchel.catalog.icons.catalogIcon
 import com.orchel.catalog.recipe
 

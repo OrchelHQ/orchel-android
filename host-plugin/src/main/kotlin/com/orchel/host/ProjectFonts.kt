@@ -18,7 +18,7 @@ import org.gradle.api.GradleException
  */
 data class ProjectFonts(val fonts: List<Entry>) {
     /** One font file: a variable family's one file, or one weight of a static family. */
-    data class Entry(val family: String, val file: String, val license: String, val sha256: String, val minWeight: Int, val maxWeight: Int, val variable: Boolean)
+    data class Entry(val family: String, val file: String, val license: String, val sha256: String, val minWeight: Int, val maxWeight: Int, val variable: Boolean, val italic: Boolean = false)
 
     /** Every file the build copies: each font file and each licence text once, in the manifest's order. */
     val files: List<String> get() = (fonts.map { it.file } + fonts.map { it.license }).distinct()
@@ -95,9 +95,10 @@ data class ProjectFonts(val fonts: List<Entry>) {
             val entries = list.mapIndexed { index, raw ->
                 val at = "fonts[$index]"
                 val font = obj(raw, at)
-                only(font, at, "family", "file", "license", "sha256", "source", "confirmed", "weights", "variable")
+                only(font, at, "family", "file", "license", "sha256", "source", "confirmed", "weights", "variable", "italic")
                 val family = string(font, "family", "$at.family", FAMILY, max = 63)
-                if (family in CARRIED_FAMILIES) fail("$at.family is \"$family\", a family the SDK carries")
+                // census-batch-2: a carried family's italic face is the project's (the compiled set is upright); its upright file never is.
+                if (family in CARRIED_FAMILIES && font["italic"] != true) fail("$at.family is \"$family\", a family the SDK carries")
                 if (family.lowercase() in GENERIC) fail("$at.family is \"$family\", a generic name")
                 val file = string(font, "file", "$at.file", FILE, max = 66)
                 val license = string(font, "license", "$at.license", LICENSE, max = 67)
@@ -121,14 +122,21 @@ data class ProjectFonts(val fonts: List<Entry>) {
                 if (min > max) fail("$at.weights.min is over $at.weights.max")
                 val variable = font["variable"] as? Boolean ?: fail(if ("variable" in font) "$at.variable must be true or false" else "$at.variable is missing")
                 if (!variable && min != max) fail("$at.weights.min and max differ, and a static file has one weight")
-                Entry(family, file, license, sha256, min, max, variable)
+                // census-batch-2: an italic face (absent, upright).
+                val italic = when (val raw = font["italic"]) {
+                    null -> false
+                    is Boolean -> raw
+                    else -> fail("$at.italic must be true or false")
+                }
+                Entry(family, file, license, sha256, min, max, variable, italic)
             }
 
             entries.groupBy { it.file }.values.firstOrNull { it.size > 1 }?.let { fail("fonts/${it.first().file} is listed twice") }
-            for ((family, files) in entries.groupBy { it.family }) {
+            // A weight is covered once per family and style: an upright and an italic file may share it (census-batch-2).
+            for ((key, files) in entries.groupBy { it.family to it.italic }) {
                 val sorted = files.sortedBy { it.minWeight }
                 sorted.zipWithNext().firstOrNull { (a, b) -> b.minWeight <= a.maxWeight }?.let { (a, b) ->
-                    fail("$family covers a weight twice, in fonts/${a.file} and fonts/${b.file}")
+                    fail("${key.first}${if (key.second) " italic" else ""} covers a weight twice, in fonts/${a.file} and fonts/${b.file}")
                 }
             }
             entries.firstOrNull { entry -> entries.any { it.license == entry.file } }?.let { fail("fonts/${it.file} is listed as a licence text") }

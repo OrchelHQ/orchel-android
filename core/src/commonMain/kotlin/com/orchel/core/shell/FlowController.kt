@@ -27,6 +27,7 @@ import com.orchel.core.diagnostics.DiagnosticsSink
 import com.orchel.core.expr.Expressions
 import com.orchel.core.expr.LocalActions
 import com.orchel.core.expr.Visibility
+import com.orchel.core.flow.Availability
 import com.orchel.core.flow.BackStack
 import com.orchel.core.flow.Navigator
 import com.orchel.core.flow.Panes
@@ -125,6 +126,13 @@ import kotlinx.serialization.json.JsonPrimitive
  * state, and nowhere else. Restoring loads every surface again by its handle, the ones above the
  * root first, and never invokes an action: pending invocations and undo offers are not kept.
  *
+ * A route may be off (screen-availability): the signed flow carries the form of its screen's rule,
+ * the server answers at session open with the routes that are off, and the bundle manager keeps that
+ * answer beside the releases ([Availability]). An `onWhen` route that is off is never navigated to
+ * (`FLOW_ROUTE_OFF`) and the controls that lead to it are not drawn ([hiddenRoutes]); an `offWhen`
+ * route that is off takes its place on the stack as [RouteStatus.Unavailable], with no load. A load
+ * refused `ROUTE_OFF` turns its route off from then on. Only an answer turns a route on.
+ *
  * With [accounts] (backend-sign-in) the person's own sign-in decides the session: the shell opens one
  * for whoever [AccountState] says is signed in, replaces the whole stack when that changes, and ends
  * it, with every surface and what is saved, when nobody is. The credential renews underneath, so such
@@ -188,6 +196,27 @@ class FlowController(
         }
     }
 
+    private val _hiddenRoutes = MutableStateFlow<Set<String>>(emptySet())
+
+    /**
+     * The routes whose controls are not drawn (screen-availability): every `onWhen` route of the active
+     * flow that is off now. A renderer leaves out a navigation control whose action leads to one, and
+     * draws any other component without that action.
+     */
+    val hiddenRoutes: StateFlow<Set<String>> = _hiddenRoutes.asStateFlow()
+
+    /** The form under which [route] is off now, or null when it is on. */
+    private fun offForm(route: String): String? = bundles.offForm(route)
+
+    /** The kept answer, the active flow or the active version changed: the hidden routes follow, and the answer is written. */
+    private fun availabilityChanged(write: Boolean = true) {
+        _hiddenRoutes.value = bundles.offRoutes().filterValues { it == Availability.ON_WHEN }.keys
+        if (write) scope.launch { bundles.keepAvailability() }
+    }
+
+    /** A navigate, switch, replace or declared `after` to a route that is off: nothing is pushed and nothing is requested. */
+    private fun refuseOff() = diagnostics.emit(AppEvent.NAVIGATION_REFUSED, code = Finding.FLOW_ROUTE_OFF.name)
+
     /** The route the active flow composes [surfaceId] for; null for a surface no route names. */
     fun routeOf(surfaceId: String): String? = flow?.routes?.entries?.firstOrNull { it.value.surface == surfaceId }?.key
 
@@ -224,7 +253,10 @@ class FlowController(
     val bundleRestored: StateFlow<Boolean> = _bundleRestored.asStateFlow()
 
     /** The fetch -> validate -> resolve -> hydrate pipeline lives in core so the privacy suite drives the same code. */
-    private val loader = SurfaceLoader(compositions, resolver, reporter, this.diagnostics, { engine.scopes }, { bundles.activeFlow() }, { bundles.activeActions() })
+    private val loader = SurfaceLoader(
+        compositions, resolver, reporter, this.diagnostics, { engine.scopes }, { bundles.activeFlow() }, { bundles.activeActions() },
+        drawable = { name -> bundles.activeBundle()?.drawable(name) ?: (name in BaseProfile.components) },
+    )
 
     private val accountRequests = accounts?.let { AccountRequests(it, scope, this.diagnostics) }
 
@@ -357,7 +389,8 @@ class FlowController(
         _state.update { ShellUiState(scenario = it.scenario, bundle = it.bundle, status = ShellStatus.Loading) }
         signInJob = scope.launch {
             _bundleRestored.first { it }
-            val result = sessions.signIn(subject, bundles.activeRef(), bundles.activeTheme())
+            val advertised = bundles.activeRef()
+            val result = sessions.signIn(subject, advertised, bundles.activeTheme())
             if (myGeneration != generation) {
                 // Superseded while in flight. Cancellation normally stops it before the transport
                 // stores the session; if it did not, fail closed rather than keep a stale identity.
@@ -371,6 +404,11 @@ class FlowController(
                     engine.write(StateEngine.Target.Session, Writer.HOST, SESSION_SUBJECT, JsonPrimitive(subject))
                     scheduleLocalExpiry(result.value)
                     saveSession(result.value)
+                    // The server's answer about which routes are off, for the release it composes from:
+                    // the one advertised, or with none the one it named (screen-availability).
+                    val contract = result.value.contract
+                    bundles.heardAvailability(contract, advertised?.version ?: contract.bundle?.version)
+                    availabilityChanged()
                     actions.refresh()
                     syncBundle(result.value, myGeneration)
                     load()
@@ -429,15 +467,28 @@ class FlowController(
 
     private fun adoptBundle(announce: Boolean = true) {
         adoptPack(announce)
+        adoptIcons()
         engine.adopt(bundles.activeScopes())
         val ref = bundles.activeRef()?.toString()
         ref?.let { engine.write(StateEngine.Target.App, Writer.SDK, APP_BUNDLE, JsonPrimitive(it)) }
         _state.update { it.copy(bundle = ref) }
+        // Another flow or another version: which routes are off is judged again (screen-availability).
+        availabilityChanged(write = false)
         // The session's values are judged by the session scope, which came with this bundle: what was
         // read before it (a first run reads them before any bundle is active) is read again.
         if (announce) actions.refresh()
         showAccount()
     }
+
+    /** The active release's icons go to the renderer with its pack, before any of its surfaces is presented. */
+    private fun adoptIcons() {
+        val next = bundles.activeIcons()
+        if (next === adoptedIcons) return
+        adoptedIcons = next
+        sink.icons(next)
+    }
+
+    private var adoptedIcons: com.orchel.core.icons.ReleaseIcons? = null
 
     private fun adoptPack(announce: Boolean) {
         val next = bundles.activePack() ?: fallbackPack
@@ -495,6 +546,8 @@ class FlowController(
         val mySeq = ++loadSeq
         loadJob?.cancel()
         stack.root?.stale = false
+        // A root an action's replace opened whose route is off (screen-availability): no load is asked.
+        if (stack.root?.let { offForm(it.route) } == Availability.OFF_WHEN) return rootUnavailable()
         _state.update { it.copy(status = ShellStatus.Loading) }
         loadJob = scope.launch {
             if (flow == null) {
@@ -504,6 +557,8 @@ class FlowController(
                 adoptBundle()
             }
             val surface = rootSurface ?: return@launch fail(ShellStatus.Failure(BUNDLE_UNAVAILABLE))
+            // native-components: a root screen this build cannot draw asks for an update; nothing is loaded.
+            rootRoute?.let { updateRequired(it, session) }?.let { return@launch rootUpdateRequired(it) }
             runLoad(session, surface, myGeneration, mySeq, _state.value.scenario)
         }
     }
@@ -517,8 +572,11 @@ class FlowController(
 
         when (outcome) {
             LoadOutcome.Superseded -> return
-            is LoadOutcome.TransportFailed ->
-                return if (outcome.sessionLost) sessionLost() else showFallbackOr(unsupportedOrFailure(outcome.code))
+            is LoadOutcome.TransportFailed -> return when {
+                outcome.sessionLost -> sessionLost()
+                outcome.code == FailureCode.ROUTE_OFF -> rootOff()
+                else -> showFallbackOr(unsupportedOrFailure(outcome.code))
+            }
             is LoadOutcome.Rejected -> return showFallbackOr(ShellStatus.Unsupported(outcome.finding.name))
             is LoadOutcome.Denied -> return showFallbackOr(ShellStatus.Unsupported(outcome.code))
             is LoadOutcome.Committed -> Unit
@@ -553,6 +611,7 @@ class FlowController(
         present(envelope.surfaceId)
         diagnostics.emit(AppEvent.ROOT_COMMITTED, loadId = envelope.loadId)
         _state.update { it.copy(status = ShellStatus.Ready, rootVisible = true) }
+        bundleDrawn()
         // The root opening at expanded width opens its supporting route beside it (canonical-layouts); a reload does not.
         if (opened && stack.top === root) held { openSupporting(root, session) } else arrange()
     }
@@ -596,11 +655,74 @@ class FlowController(
         hydrateDrafts(root, template.surface)
         diagnostics.emit(AppEvent.FALLBACK_SHOWN, code = code)
         _state.update { it.copy(status = ShellStatus.Fallback(code), rootVisible = true) }
+        bundleDrawn()
     }
 
-    /** A 409 is not transient: the service said this build cannot run what it has, so no retry. */
+    /** A 409 is not transient: the service said this build cannot run what it has, so no retry; nor is a route that is off. */
     private fun unsupportedOrFailure(code: FailureCode): ShellStatus =
-        if (code == FailureCode.INCOMPATIBLE) ShellStatus.Unsupported(code.name) else ShellStatus.Failure(code.name)
+        if (code == FailureCode.INCOMPATIBLE || code == FailureCode.ROUTE_OFF) ShellStatus.Unsupported(code.name) else ShellStatus.Failure(code.name)
+
+    /**
+     * The root's load was refused `ROUTE_OFF` (screen-availability). Only a root an action's replace
+     * opened can carry a rule: its route is off from now on; an `offWhen` root stays as unavailable, and
+     * an `onWhen` root is popped, which leaves the flow's own root to open. A root the signed flow gives
+     * no rule was refused like any other load.
+     */
+    private fun rootOff() {
+        val root = stack.root
+        val form = root?.let { flow?.routes?.get(it.route)?.availability }?.takeIf { it in Availability.FORMS }
+        if (root == null || form == null) return showFallbackOr(ShellStatus.Unsupported(FailureCode.ROUTE_OFF.name))
+        bundles.routeRefused(root.route, sessions.session.value?.contract?.environment)
+        availabilityChanged()
+        if (form == Availability.OFF_WHEN) return rootUnavailable()
+        held {
+            while (pop() != null) Unit
+            dropRoot()
+        }
+        load()
+    }
+
+    /**
+     * The components [route]'s screen lacks on this build, sorted and once, when none of its templates
+     * is drawable (native-components, D5); null when it is drawable. Each screen is reported once per
+     * release and process: `SCREEN_UPDATE_REQUIRED` in the diagnostics, and to the service with the
+     * release, the screen and the names. Never a crash, never an empty hole.
+     */
+    private fun updateRequired(route: String, session: Session?): List<String>? {
+        val lacking = bundles.routeLacking(route) ?: return null
+        val bundle = bundles.activeRef()
+        for ((screen, names) in lacking) {
+            if (bundle == null || !reportedScreens.add("$bundle/$screen")) continue
+            diagnostics.emit(AppEvent.SCREEN_UPDATE_REQUIRED, code = names.joinToString(","))
+            if (session != null) scope.launch { reporter.reportScreen(session, bundle, screen, names) }
+        }
+        return lacking.values.flatten().distinct().sorted()
+    }
+
+    /** The screens already reported as needing an update, by release and template id. */
+    private val reportedScreens = HashSet<String>()
+
+    /** The root's screen cannot be drawn on this build: what was drawn goes, and the shell asks for an update. */
+    private fun rootUpdateRequired(components: List<String>) {
+        committedSurfaceId?.let { sink.clear(it); sink.pane(it, null); presented -= it }
+        committedSurfaceId = null
+        rootLoad?.let { actions.forgetLoad(it.loadId) }
+        rootLoad = null
+        fallbackShown = false
+        _state.update { it.copy(status = ShellStatus.UpdateRequired(components), rootVisible = false) }
+        arrange()
+    }
+
+    /** The root's route is off: its surface, if one was drawn, leaves the renderer, and the shell says it is not available. */
+    private fun rootUnavailable() {
+        committedSurfaceId?.let { sink.clear(it); sink.pane(it, null); presented -= it }
+        committedSurfaceId = null
+        rootLoad?.let { actions.forgetLoad(it.loadId) }
+        rootLoad = null
+        fallbackShown = false
+        _state.update { it.copy(status = ShellStatus.Unavailable, rootVisible = false) }
+        arrange()
+    }
 
     /** The service rejected the session (401): clear as on logout, then ask for a new session. */
     private fun sessionLost() {
@@ -717,7 +839,7 @@ class FlowController(
         syncBundle(session, gen)
 
         val read = saved.string(SAVED_STACK)?.let {
-            SavedStacks.read(it, BaseProfile.BUNDLE_PROFILE, engine.scopes, flow, bundles.activeActions().replaceTargets)
+            SavedStacks.read(it, BaseProfile.BUNDLE_PROFILE, engine.scopes, flow, bundles.activeActions().replaceTargets, bundles.offRoutes().keys)
         }
         when (read) {
             null -> Unit
@@ -883,6 +1005,15 @@ class FlowController(
         present(template.surface)
         _state.update { it.copy(rootVisible = true, status = ShellStatus.Ready) }
         arrange()
+        bundleDrawn()
+    }
+
+    /**
+     * A screen drew from the active bundle: a version switched to has proved it starts
+     * (bundle-parts-device). Nothing is written unless one is pending.
+     */
+    private fun bundleDrawn() {
+        scope.launch { bundles.drawn() }
     }
 
     /**
@@ -1035,6 +1166,8 @@ class FlowController(
         val listed = list?.let { (scope?.read(it) as? JsonArray)?.size } ?: 0
         val step = Navigator.navigate(flow, top.route, route, loadId, position, listed)
         if (step is Navigator.Step.Refused) return refuse(step.finding, session, loadId)
+        // An `onWhen` route that is off is not opened (screen-availability); an `offWhen` one opens as unavailable ([pushEntry]).
+        if (offForm(route) == Availability.ON_WHEN) return refuseOff()
         if (step is Navigator.Step.Switch) return switchTo(top, step, session, loadId)
         step as Navigator.Step.Push
         // The handle leaves the device: only the position, a value classed internal, may be in it.
@@ -1119,16 +1252,21 @@ class FlowController(
      * Pushes [route]'s surface with its own [RouteController], which loads it by [handle], or without
      * one when the route takes none. Null when the stack is full, or when the active flow and scopes
      * do not give [route] that surface and that kind of handle (a restored entry is checked again).
+     * A route that is off (screen-availability) is not pushed when its form is `onWhen` (null: a
+     * supporting route is then not opened), and takes its place without a load, as
+     * [RouteStatus.Unavailable], when its form is `offWhen`.
      */
     private fun pushEntry(route: String, surfaceId: String, handle: NavigationHandle?, session: Session): StackEntry? {
         val target = flow?.routes?.get(route) ?: return null
         if (target.surface != surfaceId || (target.handle == null) != (handle == null)) return null
         if (engine.scopes.surface(surfaceId) == null) return null
+        val off = offForm(route)
+        if (off == Availability.ON_WHEN) return null
         val entry = StackEntry("e${++entrySeq}", route, surfaceId, handle)
         if (stack.push(entry) is BackStack.Push.Refused) return null
         engine.openSurface(entry.id, entry.surfaceId)
         val gen = generation
-        attachView(entry, session) { gen == generation && live(entry) }
+        attachView(entry, session, available = off == null) { gen == generation && live(entry) }
         diagnostics.emit(AppEvent.SURFACE_PUSHED)
         onStackChanged()
         return entry
@@ -1145,8 +1283,13 @@ class FlowController(
         return list.size >= 2 && list[list.size - 2] === entry && Panes.beside(flow, entry.route, top.route) != null
     }
 
-    /** [entry]'s own [RouteController], which loads [entry]'s surface by its handle while [isLive]. */
-    private fun attachView(entry: StackEntry, session: Session, isLive: () -> Boolean) {
+    /**
+     * [entry]'s own [RouteController], which loads [entry]'s surface by its handle while [isLive]; or,
+     * when the route's screen names components this build cannot draw (native-components, D5), shows
+     * "Update the app to use this" with no load, reported once.
+     */
+    private fun attachView(entry: StackEntry, session: Session, available: Boolean = true, isLive: () -> Boolean) {
+        val lacking = if (available) updateRequired(entry.route, session) else null
         entry.view = RouteController(
             loader = loader,
             sink = sink,
@@ -1172,7 +1315,34 @@ class FlowController(
                 if (replaced == null) arrange()
             },
             onReloadFailed = { entry.stale = true },
+            available = available,
+            onRouteOff = { routeOff(entry) },
+            updateRequired = lacking,
         )
+    }
+
+    /**
+     * A load of [entry]'s surface was refused `ROUTE_OFF` (screen-availability): its route is off from
+     * now on. An `onWhen` entry is popped, with whatever is open over it; an `offWhen` entry stays, as
+     * unavailable, and what it had drawn goes. A route the signed flow gives no rule is not judged.
+     */
+    private fun routeOff(entry: StackEntry): RouteOff {
+        // An empty-pane screen is no route's entry; a route the flow gives no rule cannot be off.
+        if (stack.toList().none { it === entry }) return RouteOff.UNJUDGED
+        val form = flow?.routes?.get(entry.route)?.availability?.takeIf { it in Availability.FORMS } ?: return RouteOff.UNJUDGED
+        bundles.routeRefused(entry.route, sessions.session.value?.contract?.environment)
+        availabilityChanged()
+        if (form == Availability.OFF_WHEN) {
+            committedOf(entry)?.let { actions.forgetLoad(it.loadId) }
+            presented -= entry.surfaceId
+            return RouteOff.UNAVAILABLE
+        }
+        held {
+            while (stack.top !== entry && stack.depth > 1) pop()
+            pop()
+        }
+        catchUp()
+        return RouteOff.POPPED
     }
 
     /** A pushed surface applied [sequence]; kept so an older definition is still stale after a restore. */
@@ -1387,6 +1557,8 @@ class FlowController(
     private fun openAfter(after: DeclaredAfter, action: DeclaredAction) {
         val session = sessions.session.value ?: return
         val target = flow?.routes?.get(after.route) ?: return
+        // An `onWhen` route that is off is not opened, and nothing is popped for it (screen-availability).
+        if (offForm(after.route) == Availability.ON_WHEN) return refuseOff()
         if (after.replace) return replaceWith(after.route, target)
         if (!after.reset && stack.top?.surfaceId !in action.surfaces) return
         // Nothing popped to loads: the route goes over the root at once. A root left uncovered by a refused push loads below.

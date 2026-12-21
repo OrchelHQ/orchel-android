@@ -31,6 +31,8 @@ import com.orchel.core.protocol.FixtureSessionResponse
 import com.orchel.core.protocol.NavigationHandle
 import com.orchel.core.protocol.SessionContract
 import com.orchel.core.protocol.SessionState
+import com.orchel.core.update.MinimumAppVersion
+import com.orchel.core.update.MinimumVersionSource
 import kotlin.io.encoding.Base64
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -103,7 +105,7 @@ class HttpFixtureTransport internal constructor(
     val egress: EgressLedger,
     private val json: Json,
     private val checkIn: DailyCheckIn,
-) : SessionProvider, CompositionClient, BindingResolver, FindingReporter, BundleClient, ActionClient {
+) : SessionProvider, CompositionClient, BindingResolver, FindingReporter, BundleClient, ActionClient, MinimumVersionSource {
 
     constructor(
         /** The fixture service's origin, `scheme://host[:port]` (a path after it is ignored). */
@@ -186,16 +188,19 @@ class HttpFixtureTransport internal constructor(
     override suspend fun reportBundle(session: Session, bundle: BundleRef, code: String): Fetched<Unit> =
         postNothing("/fixture/findings", DeviceFindingReport(code = code, bundle = bundle), session)
 
+    override suspend fun reportScreen(session: Session, bundle: BundleRef, screen: String, components: List<String>): Fetched<Unit> =
+        postNothing("/fixture/findings", DeviceFindingReport(code = com.orchel.core.bundle.ReleaseFit.SCREEN_UPDATE_REQUIRED, bundle = bundle, screen = screen, components = components.sorted()), session)
+
     /**
-     * The exact bytes the Registry serves for [ref], their signature (`X-Orchel-Signature`, base64 DER)
-     * and the id of the key that made it (`X-Orchel-Key-Id`; the development key's when absent).
-     * Nothing is parsed here; the verifier checks the signature over these bytes first.
+     * The signed index the Registry serves for [ref] (bundle-parts-device): its exact bytes, their
+     * signature (`X-Orchel-Signature`, base64 DER) and the id of the key that made it
+     * (`X-Orchel-Key-Id`; the development key's when absent). Nothing is parsed here; the manager
+     * checks the signature over these bytes first.
      */
-    override suspend fun fetchBundle(ref: BundleRef): Fetched<SignedBundle> {
+    override suspend fun fetchIndex(ref: BundleRef): Fetched<SignedIndex> {
         val base = registry ?: return Fetched.Failed(FailureCode.EGRESS_BLOCKED)
-        // The serving app counts the fetch under the session's environment (device-counts).
-        val headers = _session.value?.contract?.knownEnvironment?.let { mapOf(ENVIRONMENT_HEADER to it) }.orEmpty()
-        val call = get("$base/v1/bundles/${ref.profile}/${ref.version}", headers, BaseProfile.Budgets.BUNDLE_DEADLINE_MS, BaseProfile.Budgets.BUNDLE_BYTES)
+        if (!PROFILE.matches(ref.profile)) return Fetched.Failed(FailureCode.MALFORMED)
+        val call = get("$base/v1/bundles/${ref.profile}/${ref.version}", environmentHeaders(), BaseProfile.Budgets.BUNDLE_DEADLINE_MS, BaseProfile.Budgets.BUNDLE_BYTES)
         return when (val raw = execute(call, BaseProfile.Budgets.BUNDLE_BYTES)) {
             is Fetched.Failed -> raw
             is Fetched.Ok -> {
@@ -207,10 +212,25 @@ class HttpFixtureTransport internal constructor(
                 }
                 val keyId = raw.value.headers["x-orchel-key-id"] ?: BaseProfile.Signing.KEY_ID
                 if (!BundleTrust.isKeyId(keyId)) return Fetched.Failed(FailureCode.MALFORMED, 200)
-                Fetched.Ok(SignedBundle(ref, raw.value.body, signature, keyId), raw.bytes)
+                Fetched.Ok(SignedIndex(ref, raw.value.body, signature, keyId), raw.bytes)
             }
         }
     }
+
+    /** A part's bytes, read to the [bytes] its index states (immutable; named by its hash). */
+    override suspend fun fetchPart(profile: String, sha256: String, bytes: Int): Fetched<ByteArray> {
+        val base = registry ?: return Fetched.Failed(FailureCode.EGRESS_BLOCKED)
+        if (!PROFILE.matches(profile) || !SHA256.matches(sha256) || bytes !in 1..BaseProfile.Budgets.BUNDLE_BYTES) return Fetched.Failed(FailureCode.MALFORMED)
+        val call = get("$base/v1/bundles/$profile/parts/$sha256", environmentHeaders(), BaseProfile.Budgets.BUNDLE_DEADLINE_MS, bytes)
+        return when (val raw = execute(call, bytes)) {
+            is Fetched.Failed -> raw
+            is Fetched.Ok -> Fetched.Ok(raw.value.body, raw.bytes)
+        }
+    }
+
+    /** The serving app counts a bundle fetch under the session's environment (device-counts). */
+    private fun environmentHeaders(): Map<String, String> =
+        _session.value?.contract?.knownEnvironment?.let { mapOf(ENVIRONMENT_HEADER to it) }.orEmpty()
 
     /** The Registry's keys document (`GET /v1/keys`), public data: no session is sent. */
     override suspend fun fetchKeys(): Fetched<SigningKeys> {
@@ -219,6 +239,21 @@ class HttpFixtureTransport internal constructor(
             is Fetched.Failed -> raw
             is Fetched.Ok -> SigningKeys.parse(raw.value.body.decodeToString())?.let { Fetched.Ok(it, raw.bytes) }
                 ?: Fetched.Failed(FailureCode.MALFORMED, raw.value.status)
+        }
+    }
+
+    /**
+     * The environment's minimum app version (store-release), from its serving document: public data,
+     * no session is sent. Null when there is none or it couldn't be read, so a Registry that is down
+     * never locks anyone out.
+     */
+    override suspend fun minimumAppVersion(profile: String, environment: String, platform: String): Long? {
+        val base = registry ?: return null
+        if (environment !in SessionContract.ENVIRONMENTS || !PROFILE.matches(profile)) return null
+        val call = get("$base/v1/environments/$environment/bundles/$profile/serving", emptyMap(), BaseProfile.Budgets.BUNDLE_DEADLINE_MS, SERVING_BYTES)
+        return when (val raw = execute(call, SERVING_BYTES)) {
+            is Fetched.Failed -> null
+            is Fetched.Ok -> MinimumAppVersion.parse(raw.value.body, platform)
         }
     }
 
@@ -374,7 +409,10 @@ class HttpFixtureTransport internal constructor(
         }
         val headers = answered.headers.mapKeys { it.key.lowercase() }
         if (maxBytes == 0) return Fetched.Ok(Raw(status, headers, ByteArray(0)), 0)
-        if (answered.body.size > maxBytes) return Fetched.Failed(FailureCode.OVERSIZED, status)
+        if (answered.body.size > maxBytes) {
+            val declared = headers["content-length"]?.toLongOrNull()?.takeIf { it > maxBytes }
+            return Fetched.Failed(FailureCode.OVERSIZED, status, has = declared)
+        }
         return Fetched.Ok(Raw(status, headers, answered.body), answered.body.size)
     }
 
@@ -393,6 +431,8 @@ class HttpFixtureTransport internal constructor(
             null
         }
         PLATFORM_REFUSALS.firstOrNull { it.name == code }?.let { return Fetched.Failed(it, answered.status) }
+        // A load's own refusal (screen-availability); on an action's call the same word is the app's free code.
+        if (!freeCodes && code == FailureCode.ROUTE_OFF.name) return Fetched.Failed(FailureCode.ROUTE_OFF, answered.status)
         if (freeCodes && code != null && ActionQueue.REFUSAL_CODE.matches(code)) return Fetched.Failed(FailureCode.REFUSED, answered.status, code)
         return Fetched.Failed(FailureCode.MALFORMED, answered.status)
     }
@@ -409,6 +449,11 @@ class HttpFixtureTransport internal constructor(
 
         /** A keys document is a few keys and endorsements; over this it is rejected as a unit. */
         const val KEYS_BYTES = 65_536
+
+        /** A serving document is small: its lineage is bounded by the Registry. */
+        const val SERVING_BYTES = 262_144
+        private val PROFILE = Regex("""^[a-z][a-z0-9-]{0,47}$""")
+        private val SHA256 = Regex("""^[0-9a-f]{64}$""")
         private val PLATFORM_REFUSALS = listOf(FailureCode.HANDLE_INVALID, FailureCode.UNDO_UNAVAILABLE)
         private const val REFUSAL_BYTES = 256
         private const val CONTENT_TYPE = "Content-Type"

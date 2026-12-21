@@ -6,6 +6,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import com.orchel.core.action.DeclaredAction
 import com.orchel.core.bundle.BundleFinding
+import com.orchel.core.bundle.BundleRefusal
 import com.orchel.core.diagnostics.*
 import com.orchel.core.profile.Finding
 import com.orchel.core.transport.FailureCode
@@ -32,10 +33,15 @@ internal class DevelopmentTrace(
         delegate.emit(event, code, loadId)
         note(event.name, code, loadId, null)
     }
+    /** catalog-reach: a refused bundle's rule and pointer join its record, so the trace says which rule broke where. */
+    override fun emitRefusal(event: AppEvent, code: String, detail: BundleRefusal?) {
+        delegate.emitRefusal(event, code, detail)
+        note(event.name, code, null, null, detail)
+    }
     override fun checkpoint(stage: DevelopmentStage, code: String?, loadId: String?, action: String?) =
         note(stage.name, code, loadId, action)
 
-    @Synchronized private fun note(name: String, code: String?, loadId: String?, action: String?) {
+    @Synchronized private fun note(name: String, code: String?, loadId: String?, action: String?, detail: BundleRefusal? = null) {
         val declared = declarations()
         val safeCode = code?.let { candidate ->
             if (candidate in approved || declared.values.any { candidate in it.refused }) candidate else ApprovedCodes.UNRECOGNIZED
@@ -46,6 +52,10 @@ internal class DevelopmentTrace(
             put("seq", ++seq); put("atMs", System.currentTimeMillis()); put("event", name)
             safeCode?.let { put("code",it) }; ordinal?.let { put("load",it) }
             action?.takeIf { it in declared }?.let { put("action",it) }
+            detail?.let {
+                put("rule", it.rule.name); put("path", it.path)
+                it.limit?.let { limit -> put("limit", limit.wire) }; it.most?.let { most -> put("most", most) }; it.has?.let { has -> put("has", has) }
+            }
         }
         events.addLast(record)
         if (name.startsWith("BUNDLE_")) lastBundle = record

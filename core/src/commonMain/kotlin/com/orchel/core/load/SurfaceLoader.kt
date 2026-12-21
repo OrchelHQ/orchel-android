@@ -22,6 +22,8 @@ import com.orchel.core.transport.CompositionClient
 import com.orchel.core.transport.FailureCode
 import com.orchel.core.transport.Fetched
 import com.orchel.core.transport.FindingReporter
+import com.orchel.core.bundle.ReleaseFit
+import com.orchel.core.profile.BaseProfile
 import com.orchel.core.transport.Session
 
 /** Value-free result of one surface load. Only [Committed] carries private values, and only to its caller. */
@@ -69,6 +71,12 @@ class SurfaceLoader(
     private val flow: () -> FlowDocument? = { null },
     /** The active bundle's declared actions: what a definition may raise beyond the built-ins. */
     private val actions: () -> DeclaredActions = { DeclaredActions.NONE },
+    /**
+     * Whether this build draws a component as the active release requires it (native-components, D5):
+     * a node carrying a fallback is drawn as its fallback where this says no ([ReleaseFit.resolve]),
+     * before the definition is validated, so what is judged is what is drawn.
+     */
+    private val drawable: (String) -> Boolean = { it in BaseProfile.components },
 ) {
     /**
      * Any route's [surface] (generic-shell), by the route's [handle] when it takes one: the pipeline
@@ -96,7 +104,7 @@ class SurfaceLoader(
         diagnostics.emit(AppEvent.LOAD_STARTED)
 
         val envelope: CompositionEnvelope = when (val fetched = fetch()) {
-            is Fetched.Ok -> fetched.value
+            is Fetched.Ok -> fetched.value.let { it.copy(messages = ReleaseFit.resolveMessages(it.messages, drawable)) }
             is Fetched.Failed -> {
                 if (!isCurrent()) return superseded()
                 diagnostics.emit(AppEvent.COMPOSITION_FAILED, code = fetched.code.name)

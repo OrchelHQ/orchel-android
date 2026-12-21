@@ -1,5 +1,6 @@
 package com.orchel.catalog.material.g4
 
+import com.orchel.catalog.icons.orBlank
 import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.input.clearText
@@ -15,7 +16,8 @@ import com.orchel.catalog.g4.G4Strings
 import com.orchel.catalog.g4.SearchBarComponent
 import com.orchel.catalog.g4.SearchBarModel
 import com.orchel.catalog.g4.rememberEchoedTextState
-import com.orchel.catalog.icons.OrchelIcons
+import com.orchel.catalog.icons.catalogIcon
+import com.orchel.catalog.icons.iconRole
 
 /**
  * [com.orchel.catalog.Material3Pack]'s `SearchBar` (parts `container`, `icon`, `input`, `placeholder`,
@@ -34,13 +36,15 @@ internal object MaterialSearchBar : SearchBarComponent() {
                 SearchBarDefaults.InputField(
                     state = state,
                     onSearch = { model.submit() },
+                    // census-batch-4 `enabled`: Material's own disabled field.
+                    enabled = model.enabled,
                     expanded = false,
                     onExpandedChange = {},
                     modifier = Modifier.fillMaxWidth(),
                     placeholder = { Text(model.placeholder) },
-                    leadingIcon = { Icon(OrchelIcons.get("search")!!, contentDescription = null) },
+                    leadingIcon = { Icon(catalogIcon(iconRole("search")).orBlank(), contentDescription = null) },
                     trailingIcon = if (state.text.isEmpty()) null else {
-                        { IconButton(onClick = { state.clearText() }) { Icon(OrchelIcons.get("close")!!, contentDescription = G4Strings.CLEAR_SEARCH) } }
+                        { IconButton(onClick = { state.clearText() }, enabled = model.enabled) { Icon(catalogIcon(iconRole("close")).orBlank(), contentDescription = G4Strings.CLEAR_SEARCH) } }
                     },
                 )
             },

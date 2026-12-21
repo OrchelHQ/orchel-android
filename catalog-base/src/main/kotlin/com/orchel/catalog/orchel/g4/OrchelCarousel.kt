@@ -1,5 +1,8 @@
 package com.orchel.catalog.orchel.g4
 
+import com.orchel.catalog.surfaceLook
+import com.orchel.catalog.reportLooks
+import com.orchel.catalog.icons.iconRole
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.PaddingValues
 import com.orchel.catalog.g1.LocalBled
@@ -33,6 +36,8 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import com.orchel.catalog.g4.CarouselComponent
+import com.orchel.catalog.g4.CarouselQuietStatus
+import com.orchel.catalog.g4.CarouselQuietAnnouncement
 import com.orchel.catalog.g4.CarouselModel
 import com.orchel.catalog.g4.ChildRef
 import com.orchel.catalog.g4.G4Strings
@@ -66,43 +71,63 @@ internal object OrchelCarousel : CarouselComponent() {
         // A carousel bleeds (design-foundations): its slides scroll under the edge, the first on the gutter.
         val bled = LocalBled.current
         Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(recipe.part("viewport").gap)) {
-            HorizontalPager(
-                state = state,
-                modifier = Modifier.fillMaxWidth().semantics {
-                    role = Role.Carousel
-                    collectionInfo = CollectionInfo(1, count)
-                    customActions = carouselActions(state, go)
-                },
-                pageSize = if (model.snapPage) PageSize.Fill else PeekPageSize,
-                contentPadding = PaddingValues(horizontal = bled),
-                pageSpacing = slides.gap,
-                beyondViewportPageCount = count,
-            ) { page ->
-                Box(
-                    Modifier.fillMaxWidth().clip(slides.shape).semantics {
-                        isTraversalGroup = true
-                        collectionItemInfo = CollectionItemInfo(0, 1, page, 1)
+            Box(Modifier.fillMaxWidth()) {
+                HorizontalPager(
+                    state = state,
+                    modifier = Modifier.fillMaxWidth().reportLooks { listOf(recipe.part("viewport").surfaceLook("viewport")) }.semantics {
+                        role = Role.Carousel
+                        collectionInfo = CollectionInfo(1, count)
+                        customActions = carouselActions(state, go)
                     },
-                ) { ChildRef(model.slides[page]) }
+                    pageSize = if (model.snapPage) PageSize.Fill else PeekPageSize,
+                    contentPadding = PaddingValues(horizontal = bled),
+                    pageSpacing = slides.gap,
+                    beyondViewportPageCount = count,
+                ) { page ->
+                    Box(
+                        Modifier.fillMaxWidth().clip(slides.shape).reportLooks { listOf(slides.surfaceLook("slides")) }.semantics {
+                            isTraversalGroup = true
+                            collectionItemInfo = CollectionItemInfo(0, 1, page, 1)
+                        },
+                    ) { ChildRef(model.slides[page]) }
+                }
+                if (!model.controls && !model.showIndicator) CarouselQuietAnnouncement(current, count)
             }
-            Row(Modifier.fillMaxWidth().padding(horizontal = bled), verticalAlignment = Alignment.CenterVertically) {
-                OrchelG4IconButton("chevronLeft", G4Strings.PREVIOUS_SLIDE, { go(current - 1) }, recipe, "viewportNav", enabled = current > 0, disabledAlpha = navDisabled)
-                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    if (model.showIndicator) {
-                        Row(
-                            Modifier.semantics { contentDescription = G4Strings.slide(current, count); liveRegion = LiveRegionMode.Polite },
-                            horizontalArrangement = Arrangement.spacedBy(dot.gap),
-                        ) {
-                            repeat(count) { i ->
-                                val style = if (i == current) currentDot else dot
-                                Box(Modifier.size(style.width, style.height).clearAndSetSemantics { }.background(style.background, style.shape))
+            if (model.controls) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = bled), verticalAlignment = Alignment.CenterVertically) {
+                    OrchelG4IconButton(iconRole("chevronLeft"), G4Strings.PREVIOUS_SLIDE, { go(current - 1) }, recipe, "viewportNav", enabled = current > 0, disabledAlpha = navDisabled)
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        if (model.showIndicator) {
+                            Row(
+                                Modifier.semantics { contentDescription = G4Strings.slide(current, count); liveRegion = LiveRegionMode.Polite }
+                                    .reportLooks { listOf(currentDot.surfaceLook("indicator")) },
+                                horizontalArrangement = Arrangement.spacedBy(dot.gap),
+                            ) {
+                                repeat(count) { i ->
+                                    val style = if (i == current) currentDot else dot
+                                    Box(Modifier.size(style.width, style.height).clearAndSetSemantics { }.background(style.background, style.shape))
+                                }
                             }
+                        } else {
+                            OrchelG4Text(G4Strings.slide(current, count), status.type, status.content, Modifier.politeStatus())
                         }
-                    } else {
-                        OrchelG4Text(G4Strings.slide(current, count), status.type, status.content, Modifier.politeStatus())
+                    }
+                    OrchelG4IconButton(iconRole("chevronRight"), G4Strings.NEXT_SLIDE, { go(current + 1) }, recipe, "viewportNav", enabled = current < count - 1, disabledAlpha = navDisabled)
+                }
+            } else if (model.showIndicator) {
+                // catalog-reach `controls: false`: no buttons and no slide line; the dots where shown (the announcement is over the viewport otherwise).
+                CarouselQuietStatus {
+                    Row(
+                        Modifier.semantics { contentDescription = G4Strings.slide(current, count); liveRegion = LiveRegionMode.Polite }
+                            .reportLooks { listOf(currentDot.surfaceLook("indicator")) },
+                        horizontalArrangement = Arrangement.spacedBy(dot.gap),
+                    ) {
+                        repeat(count) { i ->
+                            val style = if (i == current) currentDot else dot
+                            Box(Modifier.size(style.width, style.height).clearAndSetSemantics { }.background(style.background, style.shape))
+                        }
                     }
                 }
-                OrchelG4IconButton("chevronRight", G4Strings.NEXT_SLIDE, { go(current + 1) }, recipe, "viewportNav", enabled = current < count - 1, disabledAlpha = navDisabled)
             }
         }
     }

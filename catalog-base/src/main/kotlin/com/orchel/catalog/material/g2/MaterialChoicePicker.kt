@@ -57,10 +57,12 @@ import com.orchel.catalog.g2.ErrorLine
 import com.orchel.catalog.g2.ChoiceOption
 import com.orchel.catalog.g2.ChoicePickerComponent
 import com.orchel.catalog.g2.ChoicePickerModel
+import com.orchel.catalog.g2.pickerGroup
 import com.orchel.catalog.g2.ChoiceStyle
 import com.orchel.catalog.g2.choiceCollection
 import com.orchel.catalog.g2.choiceItem
-import com.orchel.catalog.icons.OrchelIcons
+import com.orchel.catalog.icons.catalogIcon
+import com.orchel.catalog.icons.iconRole
 import com.orchel.catalog.recipe
 
 /**
@@ -89,14 +91,14 @@ internal object MaterialChoicePicker : ChoicePickerComponent() {
     override fun Draw(model: ChoicePickerModel, modifier: Modifier) {
         val recipe = pickerRecipe(model)
         if (model.style == ChoiceStyle.DROPDOWN) {
-            Column(modifier, verticalArrangement = Arrangement.spacedBy(recipe.part("options").gap)) {
+            Column(modifier.pickerGroup(model), verticalArrangement = Arrangement.spacedBy(recipe.part("options").gap)) {
                 Dropdown(model, Modifier)
                 ErrorText(model, recipe)
             }
             return
         }
         val filter = rememberTextFieldState()
-        Column(modifier, verticalArrangement = Arrangement.spacedBy(recipe.part("options").gap)) {
+        Column(modifier.pickerGroup(model), verticalArrangement = Arrangement.spacedBy(recipe.part("options").gap)) {
             model.label?.let { Text(it, style = recipe.part("label").type, modifier = Modifier.semantics { heading() }.alpha(model.alpha())) }
             if (model.filterable) Filter(filter, model)
             val shown = model.filtered(filter.text.toString())
@@ -120,7 +122,8 @@ internal object MaterialChoicePicker : ChoicePickerComponent() {
     @Composable
     private fun ErrorText(model: ChoicePickerModel, recipe: Recipe) {
         val error = model.error ?: return
-        ErrorLine(error, recipe.part("error").text)
+        // A disabled group's error line is dimmed with its labels (renderer-parity), as Material dims its controls.
+        ErrorLine(error, recipe.part("error").text, Modifier.alpha(model.alpha()))
     }
 
     /**
@@ -148,7 +151,7 @@ internal object MaterialChoicePicker : ChoicePickerComponent() {
             state = state,
             modifier = Modifier.fillMaxWidth(),
             label = { Text(listOfNotNull("Filter", model.label).joinToString(" ")) },
-            leadingIcon = { OrchelIcons.get("search")?.let { Icon(it, contentDescription = null) } },
+            leadingIcon = { catalogIcon(iconRole("search"))?.let { Icon(it, contentDescription = null) } },
             lineLimits = TextFieldLineLimits.SingleLine,
             enabled = model.enabled,
             colors = fieldColors(model, "filter", "filterLabel"),
@@ -234,8 +237,8 @@ internal object MaterialChoicePicker : ChoicePickerComponent() {
                     modifier = Modifier
                         .semantics { if (!model.multiple) role = Role.RadioButton }
                         .choiceItem(index, horizontal = true),
-                    leadingIcon = (if (selected) "check" else option.icon)?.let { name ->
-                        { OrchelIcons.get(name)?.let { Icon(it, contentDescription = null, modifier = Modifier.size(FilterChipDefaults.IconSize)) } }
+                    leadingIcon = (if (selected) iconRole("check") else option.icon)?.let { name ->
+                        { catalogIcon(name)?.let { Icon(it, contentDescription = null, modifier = Modifier.size(FilterChipDefaults.IconSize)) } }
                     },
                     colors = FilterChipDefaults.filterChipColors(
                         containerColor = chipOff.background,
@@ -306,7 +309,7 @@ internal object MaterialChoicePicker : ChoicePickerComponent() {
 
     @Composable
     private fun SegmentIcon(option: ChoiceOption, selected: Boolean) {
-        val icon = (if (selected) "check" else option.icon)?.let { OrchelIcons.get(it) } ?: return
+        val icon = (if (selected) iconRole("check") else option.icon)?.let { catalogIcon(it) } ?: return
         Icon(icon, contentDescription = null, modifier = Modifier.size(SegmentedButtonDefaults.IconSize))
     }
 
@@ -356,7 +359,7 @@ internal object MaterialChoicePicker : ChoicePickerComponent() {
                             if (!model.multiple) expanded = false
                         },
                         modifier = Modifier.semantics { this.selected = selected }.choiceItem(index),
-                        leadingIcon = (if (selected) "check" else option.icon)?.let { name -> { OrchelIcons.get(name)?.let { Icon(it, contentDescription = null) } } },
+                        leadingIcon = (if (selected) iconRole("check") else option.icon)?.let { name -> { catalogIcon(name)?.let { Icon(it, contentDescription = null) } } },
                         contentPadding = ExposedDropdownMenuDefaults.ItemContentPadding,
                     )
                 }
@@ -368,8 +371,9 @@ internal object MaterialChoicePicker : ChoicePickerComponent() {
     private fun OptionLabel(model: ChoicePickerModel, option: ChoiceOption) {
         val recipe = pickerRecipe(model)
         val icon = recipe.part("optionsIcon")
+        val glyph = icon.iconSize
         Row(Modifier.alpha(model.alpha()), horizontalArrangement = Arrangement.spacedBy(icon.gap), verticalAlignment = Alignment.CenterVertically) {
-            option.icon?.let { name -> OrchelIcons.get(name)?.let { Icon(it, contentDescription = null, modifier = Modifier.size(icon.iconSize)) } }
+            option.icon?.let { name -> catalogIcon(name)?.let { Icon(it, contentDescription = null, modifier = Modifier.size(glyph)) } }
             Text(option.label, style = recipe.part("optionsRow").type)
         }
     }

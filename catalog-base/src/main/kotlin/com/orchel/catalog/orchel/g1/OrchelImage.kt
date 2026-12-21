@@ -1,5 +1,7 @@
 package com.orchel.catalog.orchel.g1
 
+import com.orchel.catalog.icons.iconRole
+import com.orchel.catalog.icons.orBlank
 import com.orchel.catalog.g1.heroBleed
 import androidx.a2ui.compose.runtime.A2uiComponentProperties
 import androidx.a2ui.compose.runtime.A2uiComponentScope
@@ -31,6 +33,11 @@ import com.orchel.catalog.media.MediaImage
 import com.orchel.catalog.media.rememberMediaImage
 import com.orchel.catalog.orchel.packShadow
 import com.orchel.catalog.recipe
+import com.orchel.catalog.PartLook
+import com.orchel.catalog.glyphLook
+import com.orchel.catalog.reportLooks
+import com.orchel.catalog.surfaceLook
+import com.orchel.catalog.with
 import com.orchel.catalog.unstyled.g1.UnstyledIcon
 
 /**
@@ -72,6 +79,13 @@ internal object OrchelImage : A2uiBasicCatalogV1.Image {
                 // The picture's `elevation` in its shape, outside the clip (orchel-drawer-fidelity).
                 .packShadow(frame.elevation, frame.shape)
                 .clip(frame.shape)
+                .reportLooks {
+                    val loaded = image.status == MediaImage.Status.LOADED
+                    listOfNotNull(
+                        frame.surfaceLook("image", fill = null).with(PartLook("image", image = loaded)),
+                        if (!loaded) placeholder.surfaceLook("placeholder", shadowed = false).with(placeholder.glyphLook("placeholder", "brokenImage".takeIf { image.status == MediaImage.Status.FAILED || image.status == MediaImage.Status.REFUSED })) else null,
+                    )
+                }
                 .semantics {
                     mediaStatus = image.status
                     if (name != null) {
@@ -85,7 +99,7 @@ internal object OrchelImage : A2uiBasicCatalogV1.Image {
         ) {
             if (image.status != MediaImage.Status.LOADED) Box(Modifier.fillMaxSize().background(placeholder.background))
             if (image.status == MediaImage.Status.FAILED || image.status == MediaImage.Status.REFUSED) {
-                UnstyledIcon(catalogIcon("brokenImage", placeholder.iconSize)!!, contentDescription = null, tint = placeholder.content, modifier = Modifier.size(placeholder.iconSize))
+                UnstyledIcon(catalogIcon(iconRole("brokenImage"), placeholder.iconSize).orBlank(), contentDescription = null, tint = placeholder.content, modifier = Modifier.size(placeholder.iconSize))
             }
             image.painter?.let { Image(it, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = contentScaleOf(fit), alpha = look.alpha(recipe), colorFilter = look.filter) }
             look.Scrim(this, recipe)

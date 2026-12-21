@@ -1,5 +1,7 @@
 package com.orchel.core.diagnostics
 
+import com.orchel.core.bundle.BundleRefusal
+
 /**
  * Approved app diagnostic codes (design D9). A sink receives a code and, at most, a load id. No
  * exception text, body, reference, record or hydrated state ever goes through here.
@@ -28,7 +30,7 @@ enum class AppEvent {
     SURFACE_PUSHED,
     /** The top surface was popped; its view model and scope were discarded. */
     SURFACE_POPPED,
-    /** A navigate went nowhere (code FLOW_TARGET_UNKNOWN or FLOW_STACK_LIMIT); nothing was requested. */
+    /** A navigate went nowhere (code FLOW_TARGET_UNKNOWN, FLOW_STACK_LIMIT or FLOW_ROUTE_OFF); nothing was requested. */
     NAVIGATION_REFUSED,
     RENDERER_FAILED,
     ACTION_UNREGISTERED,
@@ -39,14 +41,24 @@ enum class AppEvent {
     BUNDLE_ACTIVATED,
     /** An activated bundle changed the theme; the host was told once (style-packs, FR-K-18). */
     THEME_CHANGED,
-    /** A fetched bundle was refused (code BUNDLE_SIGNATURE, BUNDLE_INCOMPATIBLE or BUNDLE_RULES); the active one stays. */
+    /**
+     * A fetched bundle was refused (code BUNDLE_SIGNATURE, BUNDLE_INCOMPATIBLE, BUNDLE_RULES or
+     * BUNDLE_LIMIT); the active one stays. A signature or rules refusal carries its rule and pointer, a
+     * limit its limit's name and numbers ([DiagnosticsSink.emitRefusal]).
+     */
     BUNDLE_REFUSED,
-    /** The Registry's current bundle could not be fetched; the active one stays. */
+    /** The Registry's current bundle could not be fetched (a bundle over the bound is BUNDLE_REFUSED, code BUNDLE_LIMIT); the active one stays. */
     BUNDLE_UNAVAILABLE,
     /** The day's install check-in got no `2xx` (code: a transport failure code); the next session that day sends it again (device-counts). */
     CHECK_IN_FAILED,
     /** The installed Tier 0 template is shown because nothing from the service could be. */
     FALLBACK_SHOWN,
+    /**
+     * A screen of the active release names components this build lacks, or holds at another digest
+     * (native-components, D5): it is shown as "Update the app to use this" and reported to the service
+     * (code: the components lacking, comma-separated names, never content).
+     */
+    SCREEN_UPDATE_REQUIRED,
     /** The trust zone confirmed a declared action (generic-actions). No value, position or revision. */
     ACTION_APPLIED,
     /** A declared action was undone: confirmed by the trust zone, or cancelled before it was sent. */
@@ -83,6 +95,13 @@ enum class AppEvent {
 
 interface DiagnosticsSink {
     fun emit(event: AppEvent, code: String? = null, loadId: String? = null)
+
+    /**
+     * A refused bundle (catalog-reach): [code] its finding and [detail] the rule that broke with a
+     * JSON pointer into the bundle document, which names the document's own keys and never a value
+     * from its data, and for a limit its name and numbers. A sink that keeps only codes takes the default, which drops the detail.
+     */
+    fun emitRefusal(event: AppEvent, code: String, detail: BundleRefusal?) = emit(event, code)
 }
 
 object NoopDiagnostics : DiagnosticsSink {
@@ -102,8 +121,9 @@ object ApprovedCodes {
     val denials: Set<String> = setOf("REF_UNKNOWN", "REF_OUT_OF_SCOPE", "REF_EXPIRED", "LOAD_SUPERSEDED", "FIELD_UNDECLARED")
 
     /**
-     * Codes of AndroidX A2UI 1.0.0-alpha02's exceptions, the only source of its client error codes
-     * (`A2uiValidationException`, `A2uiRuntimeException`; read from the library bytecode, 2026-10-27).
+     * Codes of AndroidX A2UI 1.0.0-alpha03's exceptions, the only source of its client error codes
+     * (`A2uiValidationException`, `A2uiRuntimeException`; read from the library bytecode, 2026-10-27;
+     * `A2uiException.kt` unchanged in alpha03's sources, 2026-12-16).
      * Recheck on every A2UI upgrade.
      */
     val renderer: Set<String> = setOf("VALIDATION_FAILED", "RUNTIME_ERROR")

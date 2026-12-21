@@ -1,5 +1,6 @@
 package com.orchel.catalog.orchel.g2
 
+import com.orchel.catalog.icons.iconRole
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.maxLength
 import androidx.compose.runtime.Composable
@@ -25,9 +27,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.takeOrElse
 import androidx.compose.ui.platform.LocalFocusManager
 import com.orchel.catalog.LocalOrchelTokens
 import com.orchel.catalog.g2.CodeBoxes
@@ -43,8 +45,14 @@ import com.orchel.catalog.g2.lineLimits
 import com.orchel.catalog.g2.passwordMask
 import com.orchel.catalog.g2.rememberEchoingTextFieldState
 import com.orchel.catalog.g2.textFieldContentType
+import com.orchel.catalog.orchel.partHeight
 import com.orchel.catalog.partSurface
 import com.orchel.catalog.recipe
+import com.orchel.catalog.PartLook
+import com.orchel.catalog.ref
+import com.orchel.catalog.reportLooks
+import com.orchel.catalog.surfaceLook
+import com.orchel.catalog.textLook
 import com.orchel.catalog.unstyled.TextInput
 import com.orchel.catalog.unstyled.UnstyledButton
 import com.orchel.catalog.unstyled.UnstyledTextField
@@ -98,10 +106,21 @@ internal object OrchelTextField : TextFieldComponent() {
         val counter = recipe.part("supportingTextCounter")
         val max = model.maxLength
         val supporting = model.help
-        val glyph = model.icon ?: "search".takeIf { model.variant == TextFieldVariant.SEARCH }
+        val glyph = model.icon ?: iconRole("search").takeIf { model.variant == TextFieldVariant.SEARCH }
         UnstyledTextField(
             state = state,
-            modifier = modifier.textFieldContentType(model.variant),
+            // The field is named by its label on its own node: the label drawn above it is part of the
+            // field's node and leaves the screen first when a scroll cuts the field, and a field with
+            // no words of its own is an unnamed edit box (ATF's SpeakableTextPresentCheck; a11y-audits).
+            modifier = modifier.textFieldContentType(model.variant).semantics { contentDescription = model.label }.reportLooks {
+                listOfNotNull(
+                    label.textLook("label"),
+                    input.textLook("input"),
+                    if (empty && model.placeholder != null) placeholder.textLook("placeholder") else null,
+                    if (invalid && supporting != null) recipe.part("error").textLook("error")
+                    else if (supporting != null) help.textLook("supportingText") else null,
+                )
+            },
             enabled = model.enabled,
             readOnly = model.readOnly,
             cursorBrush = SolidColor(input.overlay),
@@ -119,11 +138,24 @@ internal object OrchelTextField : TextFieldComponent() {
             // The label above the field (design-foundations): `label` at `label.gap`, then the underlined
             // field at the recipe's visual `height` with the input inside, then help and counter.
             Column(verticalArrangement = Arrangement.spacedBy(help.gap)) {
-                Label(model.label, label.type, label.content, Modifier.padding(bottom = (label.gap - help.gap).coerceAtLeast(0.dp))) // layout: the gap above the field less the column's
+                Label(model.label, label.type, label.content, Modifier.padding(bottom = (label.gap - help.gap).coerceAtLeast(0.dp)).semantics { hideFromAccessibility() }) // layout: the gap above the field less the column's
                 Row(
                     Modifier
-                        .sizeIn(minWidth = container.minWidth, minHeight = container.height.takeOrElse { container.minHeight })
+                        .widthIn(min = container.minWidth)
+                        .partHeight(container)
                         .partSurface(container)
+                        .reportLooks {
+                            val ruled = rule.height.value > 0f
+                            val look = container.surfaceLook("container", inset = true)
+                            listOf(
+                                if (!ruled) look else PartLook(
+                                    part = look.part, fill = look.fill, radius = look.radius, shadow = look.shadow, opacity = look.opacity, padding = look.padding, gap = look.gap,
+                                    // The field's edge is one rule along its foot, in the rule part's colour and weight.
+                                    borderWidth = rule.height, borderColor = rule.background,
+                                    source = look.source + listOfNotNull(rule.ref("height")?.let { "border.width" to it }, rule.ref("background")?.let { "border.colour" to it }),
+                                ),
+                            )
+                        }
                         // One rule along the field's foot, in its state's colour and weight (core-components).
                         .drawBehind {
                             val weight = rule.height.toPx()
@@ -210,7 +242,7 @@ internal object OrchelTextField : TextFieldComponent() {
             interactionSource = interactions,
             contentPadding = PaddingValues(),
         ) {
-            Glyph(if (revealed) "visibilityOff" else "visibility", toggle.content, size = toggle.iconSize)
+            Glyph(iconRole(if (revealed) "visibilityOff" else "visibility"), toggle.content, size = toggle.iconSize)
         }
     }
 }

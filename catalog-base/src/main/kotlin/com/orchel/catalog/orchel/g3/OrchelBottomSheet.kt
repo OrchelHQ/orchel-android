@@ -1,6 +1,12 @@
 package com.orchel.catalog.orchel.g3
 
 import androidx.a2ui.compose.runtime.A2uiComponentProperties
+import com.orchel.catalog.with
+import com.orchel.catalog.surfaceLook
+import com.orchel.catalog.reportLooks
+import com.orchel.catalog.paddingSources
+import com.orchel.catalog.overlay.overlayPanel
+import com.orchel.catalog.PartLook
 import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.a2ui.compose.ui.A2uiComponent
 import androidx.compose.foundation.background
@@ -74,23 +80,28 @@ internal object OrchelBottomSheet : A2uiComponent {
             } else {
                 RoundedCornerShape(topStart = pane.corner, topEnd = pane.corner, bottomEnd = ZeroCornerSize, bottomStart = ZeroCornerSize)
             }
+            // The sheet is the overlay's drawn box; under a ruler it reports its look, as the anatomy's
+            // `content` (the sheet and what it holds), with the content's inset.
+            val marked = Modifier.overlayPanel().reportLooks {
+                listOf(pane.surfaceLook("content").with(PartLook("content", padding = listOf(content.paddingY, content.paddingX, content.paddingY, content.paddingX), source = content.paddingSources())))
+            }
             CompositionLocalProvider(LocalOrchelContentColor provides pane.content) {
                 Column(
                     if (dialog) {
-                        Modifier.sheetDialogFrame(sheet).partPanel(pane, shape).padding(top = content.paddingY)
+                        Modifier.sheetDialogFrame(sheet).partPanel(pane, shape).then(marked).padding(top = content.paddingY)
                     } else {
-                        Modifier.fillMaxWidth().sheetFrame(sheet).partPanel(pane, shape).navigationBarsPadding()
+                        Modifier.fillMaxWidth().sheetFrame(sheet).partPanel(pane, shape).then(marked).navigationBarsPadding()
                     },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     // A dialog has no handle: nothing drags it, and back, Escape and the scrim dismiss it.
                     if (!dialog) {
                         OrchelTarget(recipe, "handle", onClick = { sheet.dismiss() }, modifier = Modifier.sheetHandle(sheet)) {
-                            Box(Modifier.size(width = pill.width, height = pill.height).background(pill.background, pill.shape))
+                            Box(Modifier.size(width = pill.width, height = pill.height).background(pill.background, pill.shape).reportLooks { listOf(pill.surfaceLook("handle")) })
                         }
                     }
                     if (title != null) {
-                        OrchelText(title, titleStyle, Modifier.fillMaxWidth().padding(horizontal = titleStyle.paddingX).semantics { heading() })
+                        OrchelText(title, titleStyle, Modifier.fillMaxWidth().padding(horizontal = titleStyle.paddingX).semantics { heading() }.textLooks(titleStyle, "title"))
                     }
                     Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = content.paddingX, vertical = content.paddingY)) {
                         G3Child(contentId)

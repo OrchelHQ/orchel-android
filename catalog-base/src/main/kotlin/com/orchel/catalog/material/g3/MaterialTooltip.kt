@@ -1,5 +1,18 @@
 package com.orchel.catalog.material.g3
 
+import com.orchel.catalog.style.LookTooltip
+import com.orchel.catalog.style.lookObject
+import com.orchel.catalog.material.materialTextLook
+import com.orchel.catalog.material.materialPanelLook
+import com.orchel.catalog.ref
+import com.orchel.catalog.with
+import com.orchel.catalog.PartLook
+import com.orchel.catalog.surfaceLook
+import com.orchel.catalog.glyphLook
+import com.orchel.catalog.textLook
+import com.orchel.catalog.reportLooks
+import com.orchel.catalog.overlay.overlayPanel
+import com.orchel.catalog.overlay.OpensWhenDrawnOpen
 import androidx.a2ui.compose.runtime.A2uiComponentProperties
 import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.a2ui.compose.ui.A2uiComponent
@@ -38,10 +51,13 @@ internal object MaterialTooltip : A2uiComponent {
     @Composable
     override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
         val anchorId = properties.get(G3Properties.anchor) ?: return
+        // census-batch-6: a looked Tooltip draws its bubble by its look under every drawer set; where and when it shows stay the platform's.
+        properties.lookObject()?.let { return LookTooltip(properties, anchorId, it, modifier) }
         val tip = properties.bind(G3Properties.tipText).orEmpty()
         val recipe = recipe("Tooltip", null, setOf("open"))
         val anchor = recipe.part("anchor")
         var open by remember { mutableStateOf(false) }
+        OpensWhenDrawnOpen { open = true }
         val trigger = rememberOverlayTrigger()
         TooltipAnchor(tip, trigger, anchor.minWidth, anchor.minHeight, onShow = { open = true }, modifier = modifier) { G3Child(anchorId) }
         TipTimer(open) { open = false }
@@ -50,7 +66,9 @@ internal object MaterialTooltip : A2uiComponent {
             val bubble = recipe.part("tip")
             val outer = recipe.part("tipOuter")
             Surface(
-                Modifier.padding(horizontal = outer.paddingX, vertical = outer.paddingY).widthIn(max = bubble.width),
+                Modifier.padding(horizontal = outer.paddingX, vertical = outer.paddingY).widthIn(max = bubble.width).overlayPanel().reportLooks {
+                    listOf(bubble.surfaceLook("tip", inset = true, shadowed = false).with(bubble.materialTextLook("tip", MaterialTheme.typography.bodySmall, "platform.material.bodySmall")))
+                },
                 shape = bubble.shape,
                 color = bubble.background,
                 contentColor = bubble.content,

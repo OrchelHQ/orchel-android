@@ -142,7 +142,7 @@ object JvmHarness {
     /**
      * Draws [content] as the instrumented host frames a surface: [pack]'s theme, light or [darkTheme],
      * the page's colour behind, [fontScale] over the window's own, [layoutDirection] and [assets]; at
-     * a fixed [width] when given, laid out past the window's edge when wider.
+     * a fixed [width] when given, laid out past the window's edge when wider; the [icons] of a release.
      */
     fun setContent(
         rule: ComposeContentTestRule,
@@ -152,6 +152,8 @@ object JvmHarness {
         layoutDirection: LayoutDirection = LayoutDirection.Ltr,
         assets: OrchelAssets = OrchelAssets.NONE,
         width: Dp? = null,
+        /** The release whose icons the content draws (sdk-icons-from-data): the fixture release's by default. */
+        icons: com.orchel.core.icons.ReleaseIcons? = TestIcons.fixture,
         content: @Composable () -> Unit,
     ) = rule.setContent {
         val density = LocalDensity.current
@@ -159,6 +161,7 @@ object JvmHarness {
             LocalDensity provides Density(density.density, density.fontScale * fontScale),
             LocalOrchelAssets provides assets,
             LocalLayoutDirection provides layoutDirection,
+            com.orchel.catalog.icons.LocalIconBook provides icons?.let(com.orchel.catalog.icons.IconBook::of),
         ) {
             pack.Theme(darkTheme = darkTheme) {
                 Box(Modifier.fillMaxSize().background(LocalOrchelColors.current.surface.page)) {

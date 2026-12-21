@@ -16,12 +16,16 @@ import com.orchel.catalog.orchel.g2.Glyph
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import com.orchel.catalog.orchel.Child
 import com.orchel.catalog.g1.BadgeContract
+import com.orchel.catalog.g1.badgeAnchor
 import com.orchel.catalog.g1.BadgeSpec
 import com.orchel.catalog.g1.BadgeVariant
 import com.orchel.catalog.recipe
+import com.orchel.catalog.reportLooks
+import com.orchel.catalog.surfaceLook
+import com.orchel.catalog.textLook
+import com.orchel.catalog.with
 
 /**
  * [com.orchel.catalog.orchel.OrchelPack]'s `Badge` (parts `anchor`, `badge`): a pill (or the `dot`
@@ -33,10 +37,15 @@ internal object OrchelBadge : BadgeContract() {
     override fun A2uiComponentScope.Draw(spec: BadgeSpec, modifier: Modifier) {
         val recipe = recipe("Badge", spec.variant.wire)
         // core-components: the family (`badge<Family>`, soft), then `badge<Family>Solid` when solid.
-        val style = recipe.part("badge", *spec.details)
+        val style = spec.toned(recipe.part("badge", *spec.details))
         val spoken = spec.spoken
         val badge = @Composable { badgeModifier: Modifier ->
-            val node = badgeModifier.clearAndSetSemantics { if (spoken != null) contentDescription = spoken }
+            // The look before the clearing, which drops the semantics after it on its node.
+            val node = badgeModifier.reportLooks {
+                val text = spec.shown != null && spec.variant != BadgeVariant.Dot
+                val pill = style.surfaceLook("badge", inset = text)
+                listOf(if (text) pill.with(style.textLook("badge")) else pill)
+            }.clearAndSetSemantics { if (spoken != null) contentDescription = spoken }
             val shown = spec.shown
             if (spec.variant == BadgeVariant.Tag && shown != null) {
                 // catalog-range: the tag's glyph, then its text, in the family's colours at `badgeTag`'s size.
@@ -64,7 +73,7 @@ internal object OrchelBadge : BadgeContract() {
         } else {
             val scope = this
             val inset = recipe.part("anchor").gap
-            Box(modifier.semantics(mergeDescendants = true) {}) {
+            Box(modifier.badgeAnchor(spec)) {
                 scope.Child(child)
                 badge(Modifier.align(Alignment.TopEnd).offset(x = inset, y = -inset))
             }

@@ -40,9 +40,10 @@ data class ResolvedPack(
     /** Per component, the `part.property` paths this pack's drawers cannot change. */
     val fixed: Map<String, List<String>>? = null,
     /**
-     * The icon set the catalog's icon names are drawn in (core-components): [ICONS_LUCIDE] or
-     * [ICONS_MATERIAL_SYMBOLS]. A pack from before core-components names none, and was drawn in
-     * Material Symbols. Both sets are compiled in; a pack only chooses between them.
+     * The icon set the pack was resolved with (core-components): [ICONS_LUCIDE] or
+     * [ICONS_MATERIAL_SYMBOLS], still in the resolved format. Nothing draws from it: since
+     * sdk-icons-from-data every icon is the release's own `icons` part, in the project's set, and no
+     * icon set is compiled in.
      */
     val icons: String = ICONS_MATERIAL_SYMBOLS,
     /**
@@ -51,12 +52,23 @@ data class ResolvedPack(
      * and the validator refuses it as not whole.
      */
     val tones: Map<String, PackTone> = emptyMap(),
+    /**
+     * catalog-reach: the angle a tone's gradient (`fill` to `fillEnd`) is drawn at, in degrees: 0 is
+     * left to right, turning clockwise (90 top to bottom). Always written from `base@11`; 90 when a
+     * pack from before names none.
+     */
+    val gradientAngle: Int = 90,
+    /**
+     * reach-fit: the palette an Avatar with `tone: auto` draws from, 6 to 12 entries in the order
+     * [AvatarTones.index] reads them. Required; a pack without one is refused as not whole.
+     */
+    val avatar: List<PackAvatar> = emptyList(),
 ) {
     companion object {
         const val ICONS_LUCIDE = "lucide"
         const val ICONS_MATERIAL_SYMBOLS = "material-symbols"
 
-        /** The icon sets this binary compiles in. */
+        /** The icon sets a resolved pack may name. */
         val ICON_SETS: Set<String> = setOf(ICONS_LUCIDE, ICONS_MATERIAL_SYMBOLS)
 
         /**
@@ -91,6 +103,13 @@ data class SystemTokens(
     /** Each role a number (`tonal`, `none`) or an array of shadow layers (`shadow`); read through [elevations]. */
     val elevation: Map<String, JsonElement>,
     val motion: Map<String, PackMotionPreset>,
+    /**
+     * census-batch-1: the app's own shadows by name (`sys.shadow.<name>`), as many as its design system
+     * names (`card` and `bar` every system has), each up to four drop or inner layers, with a value of
+     * its own in dark where the design gave one. Drawn the same under every elevation model. Absent in
+     * a pack resolved before them.
+     */
+    val shadow: PackShadows? = null,
 ) {
     /** `size` as dotted paths to values; a leaf that isn't a number is left out, which the validator refuses. */
     val sizes: Map<String, Double> by lazy { flatten(size) }
@@ -195,9 +214,36 @@ data class PackTextStyle(
     val letterSpacing: Double,
 )
 
-/** One layer of a shadow, in the order drawn: offsets, blur and spread in dp, and its colour with its alpha. */
+/**
+ * One layer of a shadow, in the order drawn: offsets, blur and spread in dp, and its colour with its
+ * alpha. census-batch-1: a layer of the app's own shadows (`AppShadowLayer`) may be [inner], drawn
+ * inside the shape; an elevation level's layers are drop shadows (the validator refuses an inner one).
+ */
 @Serializable
-data class PackShadowLayer(val x: Double, val y: Double, val blur: Double, val spread: Double, val color: String)
+data class PackShadowLayer(
+    val x: Double,
+    val y: Double,
+    val blur: Double,
+    val spread: Double,
+    val color: String,
+    val inner: Boolean? = null,
+) {
+    /** Whether this layer is drawn inside its shape rather than outside it. */
+    val isInner: Boolean get() = inner == true
+}
+
+/**
+ * The app's own shadows (census-batch-1): each name's layers in light, and in dark where the design
+ * system gives a dark value of its own; a name [dark] lacks takes its light value.
+ */
+@Serializable
+data class PackShadows(val light: Map<String, List<PackShadowLayer>>, val dark: Map<String, List<PackShadowLayer>> = emptyMap()) {
+    /** [name]'s layers in that appearance; null when the pack names no such shadow. */
+    fun layers(name: String, dark: Boolean): List<PackShadowLayer>? {
+        val base = light[name] ?: return null
+        return if (dark) this.dark[name] ?: base else base
+    }
+}
 
 /** An elevation role: a [level] in dp (the `tonal` and `none` models) or its shadow [layers] (`shadow`). */
 data class PackElevation(val level: Double?, val layers: List<PackShadowLayer>)

@@ -18,6 +18,14 @@ data class ShellCopy(
     val routeFailure: (route: String, code: String) -> String = { _, code -> "Could not open this right now ($code)." },
     /** A route above the root that cannot be shown: its handle or its definition was refused. */
     val routeUnsupported: (route: String, code: String) -> String = { _, code -> "This cannot be shown ($code)." },
+    /**
+     * A screen that is off for now (screen-availability): a live screen the server stopped, drawn in
+     * its place as a centred page (unavailable-state), this title over the [unavailable] line, with
+     * [back] where the stack has an entry under it. Neither says why: nothing the person does brings it back.
+     */
+    val unavailableTitle: String = "Not available right now",
+    /** The supporting line under [unavailableTitle]. */
+    val unavailable: String = "This screen is paused for the moment. Check back soon.",
     val retry: String = "Retry",
     val back: String = "Back",
     val undo: String = "Undo",
@@ -48,4 +56,16 @@ data class ShellCopy(
     val pickDevice: String = "Choose a device",
     /** A nearby device that advertises no name. */
     val unnamedDevice: String = "Unnamed device",
+    /** Over the app when the installed version is below its environment's minimum (store-release). */
+    val updateRequired: String = "Update required",
+    val updateRequiredWhy: String = "This version can no longer be used. Update the app to continue.",
+    val update: String = "Update",
+    /**
+     * A screen this version cannot draw (native-components, D5): the release names components a newer
+     * store release carries. Drawn in its place as a centred page, this title over [screenUpdate], with
+     * [update] opening the app's store page. Never a fault and never an empty hole.
+     */
+    val screenUpdateTitle: String = "Update the app to use this",
+    /** The supporting line under [screenUpdateTitle]. */
+    val screenUpdate: String = "This screen needs a newer version of the app.",
 )

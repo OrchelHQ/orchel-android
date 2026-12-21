@@ -1,5 +1,6 @@
 package com.orchel.core.transport
 
+import com.orchel.core.update.MinimumVersionSource
 import com.orchel.core.account.AccessSource
 import com.orchel.core.account.AccountOrigin
 import com.orchel.core.account.isLoopback
@@ -56,7 +57,8 @@ class OkHttpFixtureTransport private constructor(
     BindingResolver by transport,
     FindingReporter by transport,
     BundleClient by transport,
-    ActionClient by transport {
+    ActionClient by transport,
+    MinimumVersionSource by transport {
 
     internal constructor(
         baseUrl: String,

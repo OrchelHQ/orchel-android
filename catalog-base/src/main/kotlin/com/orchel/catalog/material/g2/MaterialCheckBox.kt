@@ -1,5 +1,6 @@
 package com.orchel.catalog.material.g2
 
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
@@ -12,12 +13,14 @@ import androidx.compose.material3.TriStateCheckbox
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.Dp
+import com.orchel.catalog.LocalOrchelTokens
 import com.orchel.catalog.PartStyle
 import com.orchel.catalog.g2.CheckBoxComponent
 import com.orchel.catalog.g2.CheckBoxModel
@@ -26,8 +29,8 @@ import kotlin.math.floor
 
 /**
  * [com.orchel.catalog.Material3Pack]'s `CheckBox` (parts `box`, `label`): Material's
- * `TriStateCheckbox` with its label, the whole row the target (tri-state toggleable, Checkbox
- * role); mixed is announced "partially checked".
+ * `TriStateCheckbox` in Material's 48 dp box with its label, the whole row the target (tri-state
+ * toggleable, Checkbox role); mixed is announced "partially checked".
  */
 internal object MaterialCheckBox : CheckBoxComponent() {
 
@@ -41,14 +44,19 @@ internal object MaterialCheckBox : CheckBoxComponent() {
         Row(
             modifier
                 .heightIn(min = box.minHeight)
-                .triStateToggleable(state = model.state, role = Role.Checkbox, onClick = model.onToggle)
+                .triStateToggleable(state = model.state, enabled = model.enabled, role = Role.Checkbox, onClick = model.onToggle)
+                // Disabled (looked-controls `enabled`): the whole row at the pack's disabled opacity.
+                .alpha(if (model.enabled) 1f else LocalOrchelTokens.current.opacity.disabled)
                 .padding(end = label.paddingX),
             horizontalArrangement = Arrangement.spacedBy(box.gap),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            // The row takes the taps, so Material drops the box's own 48 dp; it keeps it here so the label
+            // sits clear of the box as beside Material's interactive checkbox (renderer-parity).
             TriStateCheckbox(
                 state = model.state,
                 onClick = null,
+                modifier = Modifier.minimumInteractiveComponentSize(),
                 checkmarkStroke = checkmarkStroke(),
                 outlineStroke = outlineStroke(box.borderWidth),
                 colors = checkboxColors(on, off),

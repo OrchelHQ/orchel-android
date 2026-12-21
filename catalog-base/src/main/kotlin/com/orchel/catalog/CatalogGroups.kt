@@ -16,7 +16,7 @@ import com.orchel.core.profile.BaseProfile
  */
 enum class CatalogGroup(val components: List<String>) {
     /** Layout and content. */
-    G1(listOf("Row", "Column", "Box", "Grid", "List", "Card", "Divider", "Spacer", "Text", "Icon", "Image", "Avatar", "Badge", "Skeleton", "ListItem", "Scaffold", "RichText", "Countdown")),
+    G1(listOf("Row", "Column", "Box", "Grid", "List", "Card", "Divider", "Spacer", "Text", "Icon", "Image", "Shape", "Avatar", "Badge", "Skeleton", "ListItem", "Scaffold", "RichText", "Countdown")),
 
     /** Actions and inputs. */
     G2(listOf("Button", "ButtonGroup", "Link", "Chip", "TextField", "CheckBox", "Switch", "ChoicePicker", "Slider", "Stepper", "Rating", "SplitButton")),

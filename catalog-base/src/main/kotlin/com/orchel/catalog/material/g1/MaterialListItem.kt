@@ -1,5 +1,6 @@
 package com.orchel.catalog.material.g1
 
+import com.orchel.catalog.icons.iconRole
 import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -64,6 +65,7 @@ import com.orchel.catalog.overlay.overlayTrigger
 import com.orchel.catalog.overlay.rememberOverlayTrigger
 import com.orchel.catalog.recipe
 import kotlinx.coroutines.launch
+import androidx.compose.ui.draw.clip
 
 /**
  * [com.orchel.catalog.Material3Pack]'s `ListItem` (parts `container`, `leading`, `overline`,
@@ -161,6 +163,8 @@ internal object MaterialListItem : ListItemContract() {
                         leadingContent = leading,
                         trailingContent = trailing,
                         colors = ListItemDefaults.colors(containerColor = container.background),
+                        // On the gutter the row casts its recipe's elevation (pack-shadows); inside a container none.
+                        shadowElevation = if (spec.gutter > 0.dp) container.elevationLevel else 0.dp, // layout: a gutter above 0 means the row sits on the surface; none casts nothing
                     )
                 }
             }
@@ -169,6 +173,17 @@ internal object MaterialListItem : ListItemContract() {
         // The swipe box takes the layout; the row's own node the contract's semantics.
         val (semantics, layout) = modifier.splitSemantics()
         SwipeBox(swipe, recipe, layout.overlayTrigger(trigger)) { item(semantics) }
+        Overlay(menu, onDismiss = { menu = false }, kind = OverlayKind.ANCHORED, trigger = trigger) { SwipeMenu(swipe) { menu = false } }
+    }
+
+    /** census-batch-4: a looked row's swipe in Material's `SwipeToDismissBox`, with the long-press menu of the actions. */
+    @Composable
+    override fun A2uiComponentScope.Swiped(swipe: SwipeSpec, shape: androidx.compose.ui.graphics.Shape, modifier: Modifier, cell: @Composable (Modifier, (() -> Unit)?) -> Unit) {
+        val recipe = recipe("ListItem")
+        var menu by remember { mutableStateOf(false) }
+        val trigger = rememberOverlayTrigger()
+        val (semantics, layout) = modifier.splitSemantics()
+        SwipeBox(swipe, recipe, layout.overlayTrigger(trigger).clip(shape)) { cell(semantics, if (swipe.longPressMenu) ({ menu = true }) else null) }
         Overlay(menu, onDismiss = { menu = false }, kind = OverlayKind.ANCHORED, trigger = trigger) { SwipeMenu(swipe) { menu = false } }
     }
 
@@ -249,7 +264,7 @@ internal object MaterialListItem : ListItemContract() {
 }
 
 /** The row's trailing chevron in [style]. */
-private fun chevron(style: com.orchel.catalog.PartStyle): @Composable () -> Unit = { RowGlyph("chevronRight", style) }
+private fun chevron(style: com.orchel.catalog.PartStyle): @Composable () -> Unit = { RowGlyph(iconRole("chevronRight"), style) }
 
 /** A list row's glyph: catalog icon [name] in [style]'s colour and size, decorative. */
 @Composable

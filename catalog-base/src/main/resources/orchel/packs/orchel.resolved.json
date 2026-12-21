@@ -1,4 +1,30 @@
 {
+  "avatar": [
+    {
+      "content": "sys.color.avatar.1.content",
+      "fill": "sys.color.avatar.1.fill"
+    },
+    {
+      "content": "sys.color.avatar.2.content",
+      "fill": "sys.color.avatar.2.fill"
+    },
+    {
+      "content": "sys.color.avatar.3.content",
+      "fill": "sys.color.avatar.3.fill"
+    },
+    {
+      "content": "sys.color.avatar.4.content",
+      "fill": "sys.color.avatar.4.fill"
+    },
+    {
+      "content": "sys.color.avatar.5.content",
+      "fill": "sys.color.avatar.5.fill"
+    },
+    {
+      "content": "sys.color.avatar.6.content",
+      "fill": "sys.color.avatar.6.fill"
+    }
+  ],
   "comp": {
     "avatar.xsmall.size": 24,
     "badge.tag.height": 24,
@@ -12,10 +38,12 @@
     "button.iconOnly.medium": 22,
     "carousel.indicatorCurrent.size": 8,
     "chart.plot.height": 160,
+    "chart.plotLarge.height": 240,
     "chart.plotLegend.size": 12,
     "chart.plotLine.borderWidth": 2.5,
     "chart.plotLine.iconSize": 4,
     "chart.plotPie.height": 160,
+    "chart.plotSmall.height": 80,
     "chart.plotSparkline.height": 48,
     "checkBox.box.size": 24,
     "chip.height": 32,
@@ -36,6 +64,7 @@
     "menu.container.minWidth": 160,
     "menu.container.width": 320,
     "menu.item.minHeight": 56,
+    "meter.trackCircularLarge.size": 112,
     "modal.maxWidth": 560,
     "navigationBar.item.minHeight": 58,
     "navigationDrawer.width": 320,
@@ -76,6 +105,7 @@
   },
   "drawers": "orchel",
   "elevationModel": "shadow",
+  "gradientAngle": 135,
   "icons": "lucide",
   "id": "com.orchel/orchel@1",
   "name": "Orchel",
@@ -648,7 +678,7 @@
           "content": "sys.color.brand.text",
           "focusRing": "sys.color.brand.text",
           "focusRingWidth": "sys.size.stroke.focus",
-          "gap": "sys.space.300",
+          "gap": "sys.space.0",
           "minHeight": "sys.size.target",
           "minWidth": "sys.size.target",
           "overlay": "sys.color.brand.text",
@@ -2016,6 +2046,12 @@
           "borderWidth": "sys.size.stroke.hairline",
           "content": "sys.color.text.muted"
         },
+        "plotFade": {
+          "opacity": "sys.opacity.area"
+        },
+        "plotLarge": {
+          "height": "comp.chart.plotLarge.height"
+        },
         "plotLegend": {
           "height": "comp.chart.plotLegend.size",
           "radius": "sys.shape.selection",
@@ -2025,9 +2061,15 @@
           "borderWidth": "comp.chart.plotLine.borderWidth",
           "iconSize": "comp.chart.plotLine.iconSize"
         },
+        "plotPending": {
+          "content": "sys.color.chart.muted"
+        },
         "plotPie": {
           "borderWidth": "sys.size.stroke.strong",
           "height": "comp.chart.plotPie.height"
+        },
+        "plotRest": {
+          "content": "sys.color.brand.containerStrong"
         },
         "plotSeries1": {
           "content": "sys.color.chart.series1"
@@ -2043,6 +2085,9 @@
         },
         "plotSeries5": {
           "content": "sys.color.chart.muted"
+        },
+        "plotSmall": {
+          "height": "comp.chart.plotSmall.height"
         },
         "plotSparkline": {
           "height": "comp.chart.plotSparkline.height"
@@ -2121,6 +2166,10 @@
     },
     "Chip": {
       "base": {
+        "chevron": {
+          "content": "sys.color.text.sub",
+          "iconSize": "sys.size.icon.small"
+        },
         "container": {
           "background": "sys.color.surface.base",
           "border": "sys.color.border.soft",
@@ -2159,6 +2208,9 @@
       ],
       "states": {
         "disabled": {
+          "chevron": {
+            "content": "sys.color.text.disabled"
+          },
           "container": {
             "background": "sys.color.surface.weak",
             "border": "sys.color.border.soft"
@@ -2182,6 +2234,9 @@
           }
         },
         "selected": {
+          "chevron": {
+            "content": "sys.color.text.onInverse"
+          },
           "container": {
             "background": "sys.color.surface.inverse",
             "border": "none"
@@ -2190,6 +2245,9 @@
             "content": "sys.color.text.onInverse"
           },
           "label": {
+            "content": "sys.color.text.onInverse"
+          },
+          "remove": {
             "content": "sys.color.text.onInverse"
           }
         },
@@ -2242,7 +2300,6 @@
           "content": "sys.color.brand.onFill",
           "height": "comp.checkBox.box.size",
           "iconSize": "sys.size.icon.small",
-          "minWidth": "sys.size.target",
           "radius": "sys.shape.selection",
           "width": "comp.checkBox.box.size"
         },
@@ -2275,7 +2332,6 @@
           "borderWidth": "sys.size.stroke.hairline",
           "content": "sys.color.text.strong",
           "gap": "sys.space.100",
-          "height": "sys.size.control.large",
           "overlay": "sys.color.text.strong",
           "paddingX": "sys.space.150",
           "paddingY": "sys.space.100",
@@ -2322,7 +2378,6 @@
           "content": "sys.color.brand.fill",
           "height": "comp.choicePicker.optionsRadio.size",
           "iconSize": "comp.choicePicker.optionsRadio.iconSize",
-          "minWidth": "sys.size.target",
           "radius": "sys.radius.full",
           "width": "comp.choicePicker.optionsRadio.size"
         },
@@ -2958,7 +3013,7 @@
         "grouped": {
           "parts": {
             "items": {
-              "gap": "sys.space.025",
+              "gap": "sys.space.0",
               "radius": "sys.shape.container"
             }
           }
@@ -2969,7 +3024,7 @@
               "paddingX": "sys.layout.gutter"
             },
             "items": {
-              "gap": "sys.space.025",
+              "gap": "sys.space.0",
               "radius": "sys.shape.container"
             }
           }
@@ -3175,11 +3230,21 @@
           "gap": "sys.space.050",
           "type": "sys.type.sm.regular"
         },
+        "labelInside": {
+          "content": "sys.color.text.sub",
+          "type": "sys.type.xs.regular"
+        },
         "labelValue": {
           "type": "sys.type.sm.emphasized"
         },
         "labelValueCircular": {
           "type": "sys.type.sm.emphasized"
+        },
+        "labelValueCircularLarge": {
+          "type": "sys.type.xl.emphasized"
+        },
+        "labelValueCircularSmall": {
+          "type": "sys.type.xs.emphasized"
         },
         "track": {
           "background": "sys.color.surface.strong",
@@ -3190,6 +3255,14 @@
           "height": "sys.size.avatar.large",
           "radius": "sys.radius.full",
           "width": "sys.size.avatar.large"
+        },
+        "trackCircularLarge": {
+          "height": "comp.meter.trackCircularLarge.size",
+          "width": "comp.meter.trackCircularLarge.size"
+        },
+        "trackCircularSmall": {
+          "height": "sys.size.avatar.medium",
+          "width": "sys.size.avatar.medium"
         }
       },
       "stateOrder": [],
@@ -3437,8 +3510,23 @@
           "background": "sys.color.brand.fill",
           "radius": "sys.shape.chip"
         },
+        "indicatorError": {
+          "background": "sys.color.status.error.fill"
+        },
+        "indicatorInfo": {
+          "background": "sys.color.status.info.fill"
+        },
+        "indicatorNeutral": {
+          "background": "sys.color.status.neutral.fill"
+        },
         "indicatorRing": {
           "borderWidth": "comp.progressIndicator.indicatorRing.borderWidth"
+        },
+        "indicatorSuccess": {
+          "background": "sys.color.status.success.fill"
+        },
+        "indicatorWarning": {
+          "background": "sys.color.status.warning.fill"
         },
         "track": {
           "background": "sys.color.surface.strong",
@@ -3698,7 +3786,6 @@
         },
         "bottom": {
           "background": "none",
-          "gap": "sys.layout.stack.small",
           "paddingX": "sys.layout.gutter",
           "paddingY": "sys.space.150"
         },
@@ -3725,7 +3812,7 @@
         "container": {
           "background": "sys.color.surface.weak",
           "gap": "sys.layout.stack.small",
-          "height": "sys.size.control.medium",
+          "height": "sys.size.target",
           "minHeight": "sys.size.target",
           "paddingX": "sys.space.200",
           "radius": "sys.shape.control"
@@ -4110,6 +4197,15 @@
           },
           "incrementCompact": {
             "opacity": "sys.opacity.disabled"
+          },
+          "label": {
+            "content": "sys.color.text.disabled"
+          },
+          "value": {
+            "content": "sys.color.text.disabled"
+          },
+          "valueCompact": {
+            "opacity": "sys.opacity.disabled"
           }
         },
         "focused": {
@@ -4143,7 +4239,7 @@
         "currentTitle": {
           "background": "none",
           "content": "sys.color.text.strong",
-          "type": "sys.type.xs.regular"
+          "type": "sys.type.xs.emphasized"
         },
         "steps": {
           "gap": "sys.space.050",
@@ -5004,6 +5100,32 @@
   "sys": {
     "color": {
       "dark": {
+        "avatar": {
+          "1": {
+            "content": "#132150FF",
+            "fill": "#82BFFFFF"
+          },
+          "2": {
+            "content": "#351A75FF",
+            "fill": "#A897FFFF"
+          },
+          "3": {
+            "content": "#68123DFF",
+            "fill": "#FF97CBFF"
+          },
+          "4": {
+            "content": "#441306FF",
+            "fill": "#FFB86AFF"
+          },
+          "5": {
+            "content": "#461901FF",
+            "fill": "#FFD230FF"
+          },
+          "6": {
+            "content": "#09361BFF",
+            "fill": "#86EFACFF"
+          }
+        },
         "border": {
           "control": "#8E8E93FF",
           "divider": "#2F2F31FF",
@@ -5013,17 +5135,18 @@
         "brand": {
           "container": "#132150FF",
           "containerStrong": "#0D2673FF",
+          "control": "#FFFFFF14",
           "fill": "#155DFCFF",
           "onContainer": "#BEDBFFFF",
           "onFill": "#FFFFFFFF",
           "pressed": "#1447E6FF",
           "text": "#3C8CFFFF",
-          "tint": "#2B7FFF1A",
-          "tintPressed": "#2B7FFF29"
+          "tint": "#155DFC14",
+          "tintPressed": "#155DFC29"
         },
         "chart": {
           "muted": "#6A72823D",
-          "series1": "#2B7FFFFF",
+          "series1": "#155DFCFF",
           "series2": "#693EE0FF",
           "series3": "#1DAF9CFF",
           "series4": "#E17100FF",
@@ -5109,6 +5232,7 @@
           "groupedCanvas": "#0E0E0FFF",
           "groupedCell": "#242427FF",
           "inverse": "#FFFFFFFF",
+          "inverseControl": "#0E0E0F29",
           "inversePressed": "#D1D1D6FF",
           "media": "#000000FF",
           "page": "#0E0E0FFF",
@@ -5127,6 +5251,32 @@
         }
       },
       "light": {
+        "avatar": {
+          "1": {
+            "content": "#0D2673FF",
+            "fill": "#BEDBFFFF"
+          },
+          "2": {
+            "content": "#3D1D86FF",
+            "fill": "#CAC0FFFF"
+          },
+          "3": {
+            "content": "#8B1852FF",
+            "fill": "#FFC0DFFF"
+          },
+          "4": {
+            "content": "#7E2A0CFF",
+            "fill": "#FFD6A7FF"
+          },
+          "5": {
+            "content": "#7B3306FF",
+            "fill": "#FEE685FF"
+          },
+          "6": {
+            "content": "#14532DFF",
+            "fill": "#BBF7D0FF"
+          }
+        },
         "border": {
           "control": "#8E8E93FF",
           "divider": "#E9E9EAFF",
@@ -5136,13 +5286,14 @@
         "brand": {
           "container": "#EFF6FFFF",
           "containerStrong": "#DBEAFEFF",
+          "control": "#FFFFFF14",
           "fill": "#155DFCFF",
           "onContainer": "#1C398EFF",
           "onFill": "#FFFFFFFF",
           "pressed": "#193CB8FF",
           "text": "#155DFCFF",
-          "tint": "#2B7FFF1A",
-          "tintPressed": "#2B7FFF29"
+          "tint": "#155DFC14",
+          "tintPressed": "#155DFC29"
         },
         "chart": {
           "muted": "#D1D1D6FF",
@@ -5232,6 +5383,7 @@
           "groupedCanvas": "#F4F5F5FF",
           "groupedCell": "#FFFFFFFF",
           "inverse": "#0E0E0FFF",
+          "inverseControl": "#FFFFFF29",
           "inversePressed": "#2F2F31FF",
           "media": "#000000FF",
           "page": "#FFFFFFFF",
@@ -5817,71 +5969,101 @@
     "away": {
       "content": "sys.color.status.away.onContainer",
       "contentSub": "sys.color.status.away.onContainer",
+      "control": "sys.color.status.away.containerStrong",
+      "controlContent": "sys.color.status.away.onContainer",
       "fill": "sys.color.status.away.container"
     },
     "brand": {
       "content": "sys.color.brand.onFill",
       "contentSub": "sys.color.brand.onFill",
-      "fill": "sys.color.brand.fill"
+      "control": "sys.color.brand.control",
+      "controlContent": "sys.color.brand.onFill",
+      "fill": "sys.color.brand.fill",
+      "fillEnd": "sys.color.brand.pressed"
     },
     "brandContainer": {
       "content": "sys.color.brand.onContainer",
       "contentSub": "sys.color.brand.onContainer",
+      "control": "sys.color.brand.containerStrong",
+      "controlContent": "sys.color.brand.onContainer",
       "fill": "sys.color.brand.container"
     },
     "error": {
       "content": "sys.color.status.error.onContainer",
       "contentSub": "sys.color.status.error.onContainer",
+      "control": "sys.color.status.error.containerStrong",
+      "controlContent": "sys.color.status.error.onContainer",
       "fill": "sys.color.status.error.container"
     },
     "feature": {
       "content": "sys.color.status.feature.onContainer",
       "contentSub": "sys.color.status.feature.onContainer",
+      "control": "sys.color.status.feature.containerStrong",
+      "controlContent": "sys.color.status.feature.onContainer",
       "fill": "sys.color.status.feature.container"
     },
     "highlighted": {
       "content": "sys.color.status.highlighted.onContainer",
       "contentSub": "sys.color.status.highlighted.onContainer",
+      "control": "sys.color.status.highlighted.containerStrong",
+      "controlContent": "sys.color.status.highlighted.onContainer",
       "fill": "sys.color.status.highlighted.container"
     },
     "info": {
       "content": "sys.color.status.info.onContainer",
       "contentSub": "sys.color.status.info.onContainer",
+      "control": "sys.color.status.info.containerStrong",
+      "controlContent": "sys.color.status.info.onContainer",
       "fill": "sys.color.status.info.container"
     },
     "inverse": {
       "content": "sys.color.text.onInverse",
       "contentSub": "sys.color.text.onInverse",
-      "fill": "sys.color.surface.inverse"
+      "control": "sys.color.surface.inverseControl",
+      "controlContent": "sys.color.text.onInverse",
+      "fill": "sys.color.surface.inverse",
+      "fillEnd": "sys.color.surface.inversePressed"
     },
     "neutral": {
       "content": "sys.color.status.neutral.onContainer",
       "contentSub": "sys.color.status.neutral.onContainer",
+      "control": "sys.color.status.neutral.containerStrong",
+      "controlContent": "sys.color.status.neutral.onContainer",
       "fill": "sys.color.status.neutral.container"
     },
     "stable": {
       "content": "sys.color.status.stable.onContainer",
       "contentSub": "sys.color.status.stable.onContainer",
+      "control": "sys.color.status.stable.containerStrong",
+      "controlContent": "sys.color.status.stable.onContainer",
       "fill": "sys.color.status.stable.container"
     },
     "success": {
       "content": "sys.color.status.success.onContainer",
       "contentSub": "sys.color.status.success.onContainer",
+      "control": "sys.color.status.success.containerStrong",
+      "controlContent": "sys.color.status.success.onContainer",
       "fill": "sys.color.status.success.container"
     },
     "verified": {
       "content": "sys.color.status.verified.onContainer",
       "contentSub": "sys.color.status.verified.onContainer",
+      "control": "sys.color.status.verified.containerStrong",
+      "controlContent": "sys.color.status.verified.onContainer",
       "fill": "sys.color.status.verified.container"
     },
     "warning": {
       "content": "sys.color.status.warning.onContainer",
       "contentSub": "sys.color.status.warning.onContainer",
+      "control": "sys.color.status.warning.containerStrong",
+      "controlContent": "sys.color.status.warning.onContainer",
       "fill": "sys.color.status.warning.container"
     },
     "weak": {
       "content": "sys.color.text.strong",
       "contentSub": "sys.color.text.sub",
+      "control": "sys.color.surface.strong",
+      "controlContent": "sys.color.text.strong",
       "fill": "sys.color.surface.weak"
     }
   }

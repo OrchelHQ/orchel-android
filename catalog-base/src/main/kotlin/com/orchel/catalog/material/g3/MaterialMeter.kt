@@ -1,5 +1,8 @@
 package com.orchel.catalog.material.g3
 
+import com.orchel.catalog.style.StyledMeter
+import com.orchel.catalog.style.styleObject
+import com.orchel.catalog.g1.ownSize
 import androidx.a2ui.compose.runtime.A2uiComponentProperties
 import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.a2ui.compose.ui.A2uiComponent
@@ -26,6 +29,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import com.orchel.catalog.g3.G3Properties
 import com.orchel.catalog.g3.MeterReading
+import com.orchel.catalog.g3.MeterSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.padding
 import com.orchel.catalog.recipe
 
 /**
@@ -45,6 +51,8 @@ internal object MaterialMeter : A2uiComponent {
     @Composable
     override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
         val reading = MeterReading.of(properties, properties.bind(G3Properties.meterValue)?.toDouble() ?: return)
+        // sdk-style: a styled Meter draws its style's ring or bar, the same on every drawer set, and speaks its label and value.
+        properties.styleObject()?.let { return StyledMeter(reading, properties.get(G3Properties.shape) == "circular", it, modifier) }
         val recipe = recipe("Meter")
         val label = recipe.part("label")
         val indicator = recipe.part(if (reading.outside) "indicatorOutside" else "indicator")
@@ -53,9 +61,12 @@ internal object MaterialMeter : A2uiComponent {
             stateDescription = reading.spoken
         }
         if (properties.get(G3Properties.shape) == "circular") {
-            // catalog-range: Material's determinate CircularProgressIndicator as the ring, the value at its centre, the label under it.
-            val ring = recipe.part("trackCircular")
-            Column(meter) {
+            // catalog-range: Material's determinate CircularProgressIndicator as the ring, the value at its centre, the label under it;
+            // catalog-reach `size`: the ring and value of that size, the label inside the ring under the value at `large`.
+            val sized = MeterSize.of(properties)
+            val ring = recipe.part(sized.ring)
+            // The ring is its own size (`trackCircular`, its label under it): a stretching Column leaves it so (renderer-parity).
+            Column(meter.ownSize()) {
                 Column(Modifier.width(IntrinsicSize.Max), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(label.gap)) {
                     Box(Modifier.size(width = ring.width, height = ring.height), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(
@@ -64,9 +75,16 @@ internal object MaterialMeter : A2uiComponent {
                             color = indicator.background,
                             trackColor = recipe.part("track").background,
                         )
-                        Text(reading.shown, style = recipe.part("labelValueCircular").text)
+                        if (sized.inside) {
+                            Column(Modifier.padding(horizontal = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) { // layout: clear of Material's 4 dp ring
+                                Text(reading.shown, style = recipe.part(sized.value).text)
+                                Text(reading.label, style = recipe.part("labelInside").text, textAlign = TextAlign.Center, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                            }
+                        } else {
+                            Text(reading.shown, style = recipe.part(sized.value).text)
+                        }
                     }
-                    Text(reading.label, style = label.text, textAlign = TextAlign.Center)
+                    if (!sized.inside) Text(reading.label, style = label.text, textAlign = TextAlign.Center)
                 }
             }
             return

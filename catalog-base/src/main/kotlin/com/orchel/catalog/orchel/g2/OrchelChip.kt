@@ -1,5 +1,16 @@
 package com.orchel.catalog.orchel.g2
 
+import androidx.compose.ui.draw.alpha
+import com.orchel.catalog.LocalOrchelTokens
+import com.orchel.catalog.icons.iconRole
+import androidx.compose.ui.graphics.Color
+import com.orchel.catalog.g2.controlColors
+import androidx.compose.ui.semantics.role
+
+import com.orchel.catalog.PlacedDrawnBox
+import com.orchel.catalog.drawnHere
+import com.orchel.catalog.drawnAt
+import com.orchel.catalog.rememberDrawnBox
 import androidx.compose.foundation.IndicationNodeFactory
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.indication
@@ -27,6 +38,10 @@ import com.orchel.catalog.g2.trailingFrame
 import com.orchel.catalog.g2.trailingGlyph
 import com.orchel.catalog.partSurface
 import com.orchel.catalog.recipe
+import com.orchel.catalog.glyphLook
+import com.orchel.catalog.reportLooks
+import com.orchel.catalog.surfaceLook
+import com.orchel.catalog.textLook
 import com.orchel.catalog.unstyled.focusRing
 
 /**
@@ -44,32 +59,57 @@ internal object OrchelChip : ChipComponent() {
         val selected = model.selected
         val onClick = model.onClick
         val recipe = recipe("Chip", states = setOfNotNull("selected".takeIf { selected == true }, "unselected".takeIf { selected == false }))
-        val container = recipe.part("container")
+        // catalog-reach fix 1: on a toned surface an unselected chip takes the tone's control colours, with no edge.
+        val toned = if (selected != true) controlColors() else null
+        val container = recipe.part("container").let { if (toned == null) it else it.recoloured(background = toned.fill, content = toned.content, border = Color.Transparent, tone = toned.tone) }
+        val iconStyle = recipe.part("icon").let { if (toned == null) it else it.recoloured(content = toned.content, tone = toned.tone) }
+        val labelStyle = recipe.part("label").let { if (toned == null) it else it.recoloured(content = toned.content, tone = toned.tone) }
         val interactions = remember { MutableInteractionSource() }
+        // catalog-reach `dropdown`: announced as opening a list.
+        val role = if (model.dropdown) Role.DropdownList else Role.Button
         val target = if (onClick != null) {
             Modifier
                 .semantics { if (selected != null) toggleableState = ToggleableState(selected) }
-                .clickable(interactionSource = interactions, indication = null, role = Role.Button, onClick = onClick)
+                .clickable(interactionSource = interactions, indication = null, enabled = model.enabled, role = role, onClick = onClick)
         } else {
-            Modifier.semantics(mergeDescendants = true) {}
+            Modifier.semantics(mergeDescendants = true) { if (model.dropdown) this.role = Role.DropdownList }
         }
         val onRemove = model.onRemove
         val spot = remember { TrailingSpot() }
         val remove = recipe.part("remove")
+        val chevron = recipe.part("chevron")
+        // The chip's bounds are its target; the pill drawn inside them is its drawn box (renderer-parity).
+        val drawn = rememberDrawnBox()
         // A chip never shrinks: its row wraps or scrolls instead.
-        Box(modifier.trailingFrame(spot)) {
+        val looks = Modifier.reportLooks {
+            val icon = recipe.part("icon")
+            listOfNotNull(
+                container.surfaceLook("container", inset = true),
+                model.icon?.let { icon.glyphLook("icon", it) },
+                if (model.dropdown) chevron.glyphLook("chevron", "expandMore") else null,
+                recipe.part("label").textLook("label"),
+                if (onRemove != null) remove.glyphLook("remove", "close") else null,
+            )
+        }
+        // Disabled (looked-controls `enabled`): the chip at the pack's disabled opacity, neither it nor its remove pressable.
+        Box(modifier.drawnAt(drawn).then(looks).trailingFrame(spot).alpha(if (model.enabled) 1f else LocalOrchelTokens.current.opacity.disabled)) {
             Box(Modifier.then(target).sizeIn(minHeight = container.minHeight), contentAlignment = Alignment.Center) {
                 Pill(
                     model.label, model.icon, selected == true, interactions.takeIf { onClick != null },
-                    container, recipe.part("icon"), recipe.part("label"), recipe.with("focused").part("container"), recipe.indication("container"),
-                    // catalog-range `remove`: the close glyph at the remove part's size, in its colour (the label's on a selected fill).
-                    trailing = onRemove?.let {
-                        { Glyph("close", if (selected == true) recipe.part("label").content else remove.content, size = remove.iconSize, modifier = Modifier.trailingGlyph(spot)) }
+                    container, iconStyle, labelStyle, recipe.with("focused").part("container"), recipe.indication("container"),
+                    // catalog-reach `dropdown`: the chevron after the label, the recipe's `chevron` part; catalog-range `remove`:
+                    // the close glyph at the remove part's size, in its colour (the selected state's on a selected fill).
+                    trailing = if (onRemove == null && !model.dropdown) null else {
+                        {
+                            if (model.dropdown) Glyph(iconRole("expandMore"), toned?.content ?: chevron.content, size = chevron.iconSize)
+                            if (onRemove != null) Glyph(iconRole("close"), toned?.content ?: remove.content, size = remove.iconSize, modifier = Modifier.trailingGlyph(spot))
+                        }
                     },
+                    drawn = drawn,
                 )
             }
             // Its own target, the remove part's size, centred on the glyph: a Button raising `remove`, never the chip's action.
-            if (onRemove != null) RemoveTarget(spot, remove.minWidth, remove.minHeight, model.removeName, onRemove, recipe.indication("remove"), remove.shape)
+            if (onRemove != null) RemoveTarget(spot, remove.minWidth, remove.minHeight, model.removeName, onRemove, recipe.indication("remove"), remove.shape, model.enabled)
         }
     }
 
@@ -90,10 +130,12 @@ internal object OrchelChip : ChipComponent() {
         focused: PartStyle,
         indication: IndicationNodeFactory,
         trailing: (@Composable () -> Unit)? = null,
+        drawn: PlacedDrawnBox? = null,
     ) {
         val shape = container.shape
         Row(
             Modifier
+                .then(if (drawn != null) Modifier.drawnHere(drawn) else Modifier)
                 .then(if (interactions != null) Modifier.focusRing(interactions, width = focused.focusRingWidth, color = focused.focusRing, shape = shape, offset = focused.focusRingWidth) else Modifier)
                 .heightIn(min = container.height)
                 .partSurface(container)

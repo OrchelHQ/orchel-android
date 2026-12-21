@@ -1,5 +1,8 @@
 package com.orchel.catalog.orchel.g3
 
+import com.orchel.catalog.g3.progressToneDetail
+
+import com.orchel.catalog.g1.ownSize
 import androidx.a2ui.compose.runtime.A2uiComponentProperties
 import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.a2ui.compose.ui.A2uiComponent
@@ -22,6 +25,8 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.orchel.catalog.style.LookProgressIndicator
+import com.orchel.catalog.style.lookObject
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -38,6 +43,9 @@ import com.orchel.catalog.PartStyle
 import com.orchel.catalog.recipe
 import com.orchel.catalog.g3.G3Strings
 import com.orchel.catalog.g3.rememberReducedMotion
+import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.takeOrElse
 
 /**
  * [com.orchel.catalog.orchel.OrchelPack]'s `ProgressIndicator` (parts `track`, `indicator`): a bar or a
@@ -57,12 +65,15 @@ internal object OrchelProgressIndicator : A2uiComponent {
         val value = properties.bind(G3Properties.progressValue)?.toFloat()?.coerceIn(0f, 1f)
         val circular = properties.get(G3Properties.shape) == "circular"
         val label = properties.get(G3Properties.label)
+        // census-batch-4: a looked indicator draws its look under every drawer set (its `indicator` in place of `tone`).
+        properties.lookObject()?.let { return LookProgressIndicator(value, circular, label, it, modifier) }
         val recipe = recipe("ProgressIndicator", null, setOf(if (value != null) "determinate" else "indeterminate"))
         val labelStyle = recipe.part("trackLabel")
         val reduced = rememberReducedMotion()
         val phase = if (value == null && !reduced) indeterminatePhase() else remember { mutableFloatStateOf(STILL_PHASE) }
+        // A ring is its own size (the pack's `trackRing`, its label over it): a stretching Column leaves it so (renderer-parity).
         Column(
-            modifier
+            modifier.ownSize(width = circular, height = circular)
                 .semantics(mergeDescendants = true) {
                     if (value != null) {
                         stateDescription = if (value >= 1f) G3Strings.COMPLETE else G3Strings.percent(value)
@@ -74,14 +85,17 @@ internal object OrchelProgressIndicator : A2uiComponent {
             horizontalAlignment = if (circular) Alignment.CenterHorizontally else Alignment.Start,
             verticalArrangement = Arrangement.spacedBy(labelStyle.gap),
         ) {
-            if (label != null) OrchelText(label, labelStyle)
+            if (label != null) OrchelText(label, labelStyle, Modifier.background(labelStyle.background.takeOrElse { Color.Transparent })) // its fill: none in the shipped packs
             if (circular) {
                 val track = recipe.part("trackRing")
-                val indicator = recipe.part("indicatorRing")
+                // catalog-reach `tone`: the ring in that family's fill (`indicator<Tone>`), its stroke the ring's.
+                val detail = progressToneDetail(properties)
+                val indicator = recipe.part("indicatorRing").let { ring -> if (detail.isEmpty()) ring else ring.recoloured(background = recipe.part("indicator", detail).background) }
                 Canvas(Modifier.size(width = track.width, height = track.height)) { ring(track, indicator, value, phase.value) }
             } else {
                 val track = recipe.part("track")
-                val indicator = recipe.part("indicator")
+                // catalog-reach `tone`: the bar in that family's fill (`indicator<Tone>`).
+                val indicator = recipe.part("indicator", progressToneDetail(properties))
                 Canvas(Modifier.fillMaxWidth().height(track.height)) { bar(track, indicator, value, phase.value) }
             }
         }

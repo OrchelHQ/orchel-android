@@ -1,5 +1,10 @@
 package com.orchel.catalog.orchel.g3
 
+import com.orchel.catalog.with
+import com.orchel.catalog.textLook
+import com.orchel.catalog.glyphLook
+import com.orchel.catalog.surfaceLook
+import com.orchel.catalog.reportLooks
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,7 +22,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.takeOrElse
-import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -70,7 +74,7 @@ internal fun OrchelTarget(
 internal fun OrchelIcon(name: String, style: PartStyle, modifier: Modifier = Modifier, description: String? = null, filled: Boolean = false) {
     val vector = catalogIcon(name, style.iconSize, filled) ?: return
     Image(
-        painter = rememberVectorPainter(vector),
+        painter = vector,
         contentDescription = description,
         modifier = modifier.size(style.iconSize),
         colorFilter = ColorFilter.tint(style.content),
@@ -107,3 +111,16 @@ internal fun Modifier.partPanel(style: PartStyle, shape: Shape = style.shape): M
     val filled = packShadow(style.elevation, shape).background(style.background.takeOrElse { Color.Transparent }, shape)
     return if (style.hasBorder) filled.border(style.borderWidth, style.border, shape) else filled
 }
+
+/**
+ * Reports [style] as the anatomy part [part] of a target ([OrchelTarget]): its fill, edge, corner and
+ * inset, with its [glyph] when it draws one, else its label's ink and font. Only while looks are reported.
+ */
+internal fun Modifier.targetLooks(style: PartStyle, part: String, glyph: String? = null): Modifier = reportLooks {
+    // OrchelTarget paints no shadow, whatever elevation the part inherits through its details.
+    val surface = style.surfaceLook(part, inset = true, shadowed = false)
+    listOf(if (glyph != null) surface.with(style.glyphLook(part, glyph)) else surface.with(style.textLook(part)))
+}
+
+/** Reports [style] as the anatomy part [part] drawn as text. Only while looks are reported. */
+internal fun Modifier.textLooks(style: PartStyle, part: String): Modifier = reportLooks { listOf(style.textLook(part)) }

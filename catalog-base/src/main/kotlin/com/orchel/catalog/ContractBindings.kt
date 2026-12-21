@@ -39,6 +39,8 @@ private val resolvedAction = A2uiProperty.dynamicCustom(
 @Composable
 internal fun A2uiComponentScope.boundButtonAction(properties: A2uiComponentProperties): Map<String, Any?>? {
     val written = properties.get(A2uiBasicCatalogV1.Button.ActionProperty) ?: return null
+    // An action that leads to a hidden route is no action (screen-availability).
+    if (LocalHiddenRoutes.current.hides(written)) return null
     return if (resolvesContext(written)) properties.bind(resolvedAction) else written
 }
 
@@ -48,10 +50,22 @@ internal fun A2uiComponentScope.boundButtonAction(properties: A2uiComponentPrope
 @Composable
 internal fun A2uiComponentScope.boundAction(properties: A2uiComponentProperties, key: String): Map<String, Any?>? {
     val schema = A2uiBasicCatalogV1.Button.ActionProperty.schema
-    val written = properties.get(writtenActions.getOrPut(key) { A2uiProperty.custom(key, schema, ::actionOf) }) ?: return null
+    val written = properties.get(writtenAction(key)) ?: return null
+    if (LocalHiddenRoutes.current.hides(written)) return null
     if (!resolvesContext(written)) return written
     return properties.bind(resolvedActions.getOrPut(key) { A2uiProperty.dynamicCustom<Map<String, Any?>>(key, schema, ::actionOf, false) })
 }
+
+/** The `action` property [key] as written, of any component, which may have none: null then. */
+private fun writtenAction(key: String): StaticA2uiProperty<Map<String, Any?>?> =
+    writtenActions.getOrPut(key) { A2uiProperty.custom(key, A2uiBasicCatalogV1.Button.ActionProperty.schema, ::actionOf) }
+
+/**
+ * Whether the component's own `action`, as written, leads to one of the [hidden] routes
+ * (screen-availability): a route is always written as a literal, so nothing is bound to tell.
+ */
+internal fun leadsToHidden(properties: A2uiComponentProperties, hidden: Set<String>, key: String = A2uiBasicCatalogV1.Button.ActionProperty.key): Boolean =
+    hidden.isNotEmpty() && hidden.hides(properties.get(writtenAction(key)))
 
 @Suppress("UNCHECKED_CAST")
 private fun actionOf(raw: Any?): Map<String, Any?>? = raw as? Map<String, Any?>

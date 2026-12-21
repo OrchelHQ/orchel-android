@@ -15,15 +15,18 @@ abstract class OrchelHostExtension {
     /** The app's profile: by default the `profile` field of the app's `project.json`. */
     abstract val profile: Property<String>
 
-    /** The folder of the profile's signed bundles: by default `bundles/<profile>` in the app's repository. */
-    abstract val bundles: DirectoryProperty
+    /**
+     * The release the app carries, in the baseline's layout (`index.json`, `index.sig`,
+     * `parts/<sha256>`): by default `bundles/<profile>/baseline` in the app's repository.
+     */
+    abstract val baseline: DirectoryProperty
 
     /**
-     * Whether the app ships the newest signed bundle as its seed (assets `orchel/seed.bundle` and
-     * `orchel/seed.sig`): by default when [bundles] holds one. Set to true, a build without one fails; set
-     * to false, the app has no seed.
+     * Whether a debug build carries [baseline] (assets `orchel/baseline/`): by default when it holds an
+     * `index.json`. Set to true, a debug build without one fails; set to false, a debug build carries
+     * none. A release build (a build type that is not debuggable) always carries it and fails without it.
      */
-    abstract val seedBundle: Property<Boolean>
+    abstract val shipsBaseline: Property<Boolean>
 
     /** The project's release signing keys, as committed (assets `signing/keys.json` when the file exists): by default `signing/keys.json` in the app's repository. */
     abstract val signingPins: RegularFileProperty

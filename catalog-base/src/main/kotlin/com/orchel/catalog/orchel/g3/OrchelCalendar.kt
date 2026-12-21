@@ -1,5 +1,6 @@
 package com.orchel.catalog.orchel.g3
 
+import com.orchel.catalog.icons.iconRole
 import androidx.a2ui.compose.runtime.A2uiComponentProperties
 import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.a2ui.compose.ui.A2uiComponent
@@ -55,7 +56,7 @@ internal object OrchelCalendar : A2uiComponent {
 @Composable
 internal fun OrchelMonthButton(next: Boolean, enabled: Boolean, onClick: () -> Unit) {
     OrchelIconButton(
-        icon = if (next) "chevronRight" else "chevronLeft",
+        icon = iconRole(if (next) "chevronRight" else "chevronLeft"),
         description = if (next) G3Strings.NEXT_MONTH else G3Strings.PREVIOUS_MONTH,
         recipe = recipe("Calendar", null, setOfNotNull("disabled".takeUnless { enabled })),
         part = "header",

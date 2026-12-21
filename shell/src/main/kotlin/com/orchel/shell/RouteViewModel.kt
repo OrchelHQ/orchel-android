@@ -15,6 +15,14 @@ sealed interface RouteStatus {
     data object Ready : RouteStatus
     data class Failure(val code: String) : RouteStatus
     data class Unsupported(val code: String) : RouteStatus
+    /** The entry's route is off (screen-availability): a live screen the server stopped. No load is asked; the shell says so, with back. */
+    data object Unavailable : RouteStatus
+    /**
+     * The entry's screen names components this build lacks, or holds at another contract digest
+     * (native-components, D5): no load is asked; the shell says "Update the app to use this" with the
+     * store link. The core has already reported `SCREEN_UPDATE_REQUIRED` once for it.
+     */
+    data class UpdateRequired(val components: List<String>) : RouteStatus
 }
 
 /** A committed load of a surface, as the shell needs it: what a handle or an action names, and the definition it drew. Value-free. */
@@ -58,4 +66,6 @@ private fun CoreRouteStatus.android(): RouteStatus = when (this) {
     CoreRouteStatus.Ready -> RouteStatus.Ready
     is CoreRouteStatus.Failure -> RouteStatus.Failure(code)
     is CoreRouteStatus.Unsupported -> RouteStatus.Unsupported(code)
+    CoreRouteStatus.Unavailable -> RouteStatus.Unavailable
+    is CoreRouteStatus.UpdateRequired -> RouteStatus.UpdateRequired(components)
 }

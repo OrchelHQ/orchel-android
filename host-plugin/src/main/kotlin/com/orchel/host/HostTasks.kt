@@ -1,5 +1,8 @@
 package com.orchel.host
 
+import groovy.json.JsonSlurper
+import java.io.File
+import java.security.MessageDigest
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
 import org.gradle.api.file.ConfigurableFileCollection
@@ -17,33 +20,82 @@ import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
 import org.gradle.work.DisableCachingByDefault
 
-internal val SIGNED_BUNDLE = Regex("""bundle@(\d+)\.json""")
-
-/** The newest signed bundle of the app's profile, as the assets `orchel/seed.bundle` and `orchel/seed.sig`. */
-@DisableCachingByDefault(because = "Copies two files")
-abstract class PrepareBundleSeed : DefaultTask() {
+/**
+ * The release the app carries (bundle-parts-device): from [baselineDirectory], a folder in the
+ * baseline's layout (`index.json`, `index.sig`, `parts/<sha256>`, as the platform's `write_release`
+ * and Forge write it), the assets `orchel/baseline/index.json`, `index.sig` and `parts/<sha256>` for
+ * the parts an Android device reads: the child indexes, the shared part, the Android pack and every
+ * screens part, never another platform's pack. The SDK reads them in place. Each is checked against
+ * the length and SHA-256 its index gives it (bundle-parts-forge): a part the index names that the
+ * folder lacks, or whose bytes are not the index's, fails the build, naming it, as does a missing
+ * index or signature.
+ */
+@DisableCachingByDefault(because = "Copies files")
+abstract class PrepareBaseline : DefaultTask() {
     @get:InputFiles
-    @get:PathSensitive(PathSensitivity.NAME_ONLY)
-    abstract val bundleFiles: ConfigurableFileCollection
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val baselineFiles: ConfigurableFileCollection
 
     @get:Internal
-    abstract val bundleDirectory: DirectoryProperty
+    abstract val baselineDirectory: DirectoryProperty
 
     @get:OutputDirectory
     abstract val outputDir: DirectoryProperty
 
     @TaskAction
     fun prepare() {
-        val releases = bundleDirectory.orNull?.asFile
-            ?: throw GradleException("No bundle folder: the app's project.json names no profile; set orchelHost.profile or orchelHost.bundles")
-        val latest = releases.listFiles().orEmpty()
-            .mapNotNull { SIGNED_BUNDLE.matchEntire(it.name)?.groupValues?.get(1)?.toInt() }
-            .maxOrNull() ?: throw GradleException("No signed bundle in $releases")
-        val signature = releases.resolve("bundle@$latest.sig")
-        if (!signature.isFile) throw GradleException("Missing bundle signature: $signature")
-        val out = outputDir.get().asFile.apply { deleteRecursively() }.resolve("orchel").apply { mkdirs() }
-        releases.resolve("bundle@$latest.json").copyTo(out.resolve("seed.bundle"))
-        signature.copyTo(out.resolve("seed.sig"))
+        val folder = baselineDirectory.orNull?.asFile
+            ?: throw GradleException("No baseline folder: the app's project.json names no profile; set orchelHost.profile or orchelHost.baseline")
+        val index = folder.resolve("index.json").takeIf { it.isFile } ?: throw GradleException("No baseline index: ${folder.resolve("index.json")} (a release build carries its release: Forge writes it; locally, make release-parts)")
+        val signature = folder.resolve("index.sig").takeIf { it.isFile } ?: throw GradleException("No baseline signature: ${folder.resolve("index.sig")}")
+        val parts = folder.resolve("parts")
+        /** A part's file, checked against the length and SHA-256 [entry] gives it. */
+        fun part(entry: Any?): Pair<String, File> {
+            val ref = entry as? Map<*, *> ?: throw GradleException("Not a part entry in $index: $entry")
+            val sha = ref["sha256"] as? String
+            val bytes = (ref["bytes"] as? Number)?.toLong()
+            if (sha == null || !SHA256.matches(sha) || bytes == null) throw GradleException("Not a part entry in $index: $entry")
+            val file = parts.resolve(sha).takeIf { it.isFile } ?: throw GradleException("Missing baseline part: ${parts.resolve(sha)}")
+            if (file.length() != bytes || sha256(file) != sha) throw GradleException("Baseline part does not match its length and sha256 in the index: $file")
+            return sha to file
+        }
+        val root = JsonSlurper().parse(index) as? Map<*, *> ?: throw GradleException("Not a release index: $index")
+        if (root["bundle"] != "orchel.bundle-index/2") throw GradleException("Not a release index (orchel.bundle-index/2): $index")
+        val carried = linkedMapOf<String, File>()
+        val entries = (root["parts"] as? List<*>) ?: (root["indexes"] as? List<*>).orEmpty().flatMap { ref ->
+            val (sha, file) = part(ref)
+            carried[sha] = file
+            ((JsonSlurper().parse(file) as? Map<*, *>)?.get("parts") as? List<*>) ?: throw GradleException("Not a child index: $file")
+        }
+        if (entries.isEmpty()) throw GradleException("A release index with no parts: $index")
+        for (entry in entries) {
+            val ref = entry as? Map<*, *>
+            if (ref?.get("kind") == "pack" && ref["platform"] != "android") continue
+            val (sha, file) = part(entry)
+            carried[sha] = file
+        }
+        val out = outputDir.get().asFile.apply { deleteRecursively() }.resolve("orchel/baseline").apply { mkdirs() }
+        index.copyTo(out.resolve("index.json"))
+        signature.copyTo(out.resolve("index.sig"))
+        out.resolve("parts").mkdirs()
+        for ((sha, file) in carried) file.copyTo(out.resolve("parts/$sha"))
+    }
+
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(65_536)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private companion object {
+        val SHA256 = Regex("[0-9a-f]{64}")
     }
 }
 

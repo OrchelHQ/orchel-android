@@ -1,5 +1,18 @@
 package com.orchel.catalog.g4
 
+import com.orchel.catalog.style.LookToolbar
+import com.orchel.catalog.style.LookCarousel
+import com.orchel.catalog.style.LookAccordion
+import com.orchel.catalog.g2.takesInput
+import com.orchel.catalog.style.LookNavigationBar
+import com.orchel.catalog.style.LookSearchBar
+import com.orchel.catalog.style.LookTabs
+import com.orchel.catalog.style.LookTopAppBar
+import com.orchel.catalog.style.lookObject
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.semantics
+import com.orchel.catalog.g1.mediaStatus
+import com.orchel.catalog.media.playsAtRest
 import androidx.a2ui.compose.runtime.A2uiComponentProperties
 import androidx.a2ui.compose.runtime.A2uiComponentReference
 import androidx.a2ui.compose.runtime.A2uiComponentScope
@@ -15,6 +28,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import com.orchel.catalog.g1.LocalNavigationPlacement
+import com.orchel.catalog.hides
 import com.orchel.catalog.g1.NavigationPlacement
 import com.orchel.catalog.media.MediaImage
 import com.orchel.catalog.media.rememberMediaImage
@@ -65,6 +79,14 @@ internal class Selection(val index: Int, val count: Int, private val onSelect: (
     }
 }
 
+/**
+ * This selection over the items at [shown] of the document's (screen-availability: the others lead to
+ * a hidden route and are not drawn): the index drawn counts the shown items, and the one written is
+ * the document's, which the bound `selected` counts in.
+ */
+internal fun Selection.over(shown: List<Int>): Selection =
+    if (shown.size == count) this else Selection(shown.indexOf(index).coerceAtLeast(0), shown.size) { select(shown[it]) }
+
 @Composable
 internal fun A2uiComponentScope.rememberSelection(properties: A2uiComponentProperties, key: String, count: Int): Selection {
     val input = numberInput(properties, key)
@@ -106,6 +128,8 @@ internal abstract class TabsComponent : A2uiComponent {
         }
         if (tabs.isEmpty()) return
         val selection = rememberSelection(properties, "selected", tabs.size)
+        // looked-controls: a looked Tabs keeps its tabs and selection, draws only its look and does not bleed.
+        properties.lookObject()?.let { return LookTabs(TabsModel(tabs, selection, properties.get(G4Schema.tabsScrollable) ?: false), it, modifier) }
         // Bleeds (design-foundations): spans the gutter and re-applies it inside (LocalBled).
         com.orchel.catalog.g1.Bleeding(modifier) { bled -> DrawTabs(TabsModel(tabs, selection, properties.get(G4Schema.tabsScrollable) ?: false, com.orchel.catalog.g2.ControlSize.of(properties.get(G4Schema.tabsSize))?.takeIf { it != com.orchel.catalog.g2.ControlSize.LARGE } ?: com.orchel.catalog.g2.ControlSize.MEDIUM), bled) }
     }
@@ -120,8 +144,16 @@ internal abstract class TabsComponent : A2uiComponent {
  * The accordion's items and which are expanded: presentation state, never written to the data model
  * (FR-K-07). With `multiple` false, opening one closes the other.
  */
-internal class AccordionModel(val items: List<TabItem>, val expanded: Set<Int>, private val onToggle: (Int) -> Unit) {
-    fun toggle(index: Int) = onToggle(index)
+internal class AccordionModel(
+    val items: List<TabItem>,
+    val expanded: Set<Int>,
+    /** census-batch-6 `enabled`: false, no header expands or collapses, each announced disabled. */
+    val enabled: Boolean = true,
+    private val onToggle: (Int) -> Unit,
+) {
+    fun toggle(index: Int) {
+        if (enabled) onToggle(index)
+    }
 }
 
 /** `Accordion` (role group): each header a button inside a heading, expanded or collapsed, its panel shown while expanded. */
@@ -139,14 +171,24 @@ internal abstract class AccordionComponent : A2uiComponent {
         }
         if (items.isEmpty()) return
         val multiple = properties.get(G4Schema.accordionMultiple) ?: false
-        var expanded by rememberSaveable { mutableStateOf(listOf<Int>()) }
-        val model = AccordionModel(items, expanded.toSet()) { index ->
+        // census-batch-6: each item's `expanded` says where it starts (with `multiple` false, only the first so marked).
+        val marked = properties.get(G4Schema.accordionItems).orEmpty()
+            .filter { it.get(G4Schema.itemTitle) != null && it.get(G4Schema.itemChild) != null }
+            .mapIndexedNotNull { i, item -> i.takeIf { item.get(G4Schema.itemExpanded) == true } }
+            .let { if (multiple) it else it.take(1) }
+        // Absent any mark, the panels open at first: the renderer contract's `accordionInitiallyExpanded` (none), the same in the preview.
+        val initially = if (marked.isNotEmpty()) marked else if (com.orchel.catalog.g1.Defaults.accordionOpensAll && multiple) items.indices.toList() else listOf()
+        var expanded by rememberSaveable { mutableStateOf(initially) }
+        val enabled = takesInput(properties, G4Schema.accordionEnabled)
+        val model = AccordionModel(items, expanded.toSet(), enabled) { index ->
             expanded = when {
                 index in expanded -> expanded - index
                 multiple -> expanded + index
                 else -> listOf(index)
             }
         }
+        // census-batch-6: a looked accordion draws its look under every drawer set.
+        properties.lookObject()?.let { return LookAccordion(model, it, modifier) }
         DrawAccordion(model, modifier)
     }
 
@@ -156,7 +198,13 @@ internal abstract class AccordionComponent : A2uiComponent {
 
 // -- Carousel --------------------------------------------------------------------------------------
 
-internal class CarouselModel(val slides: List<A2uiComponentReference>, val snapPage: Boolean, val showIndicator: Boolean)
+internal class CarouselModel(
+    val slides: List<A2uiComponentReference>,
+    val snapPage: Boolean,
+    val showIndicator: Boolean,
+    /** catalog-reach `controls`: false draws no previous and next buttons and no "Slide n of m" line ([CarouselQuietStatus]). */
+    val controls: Boolean = true,
+)
 
 /**
  * `Carousel` (role carousel): its children as slides in a horizontal pager, every slide composed
@@ -177,9 +225,14 @@ internal abstract class CarouselComponent : A2uiComponent {
             slides = slides,
             snapPage = properties.get(G4Schema.carouselSnap) == "page",
             showIndicator = properties.get(G4Schema.carouselShowIndicator) ?: false,
+            controls = properties.get(G4Schema.carouselControls) ?: com.orchel.catalog.g1.Defaults.carouselControls,
         )
         // Bleeds (design-foundations): spans the gutter and re-applies it inside (LocalBled).
-        com.orchel.catalog.g1.Bleeding(modifier) { bled -> DrawCarousel(model, bled) }
+        val look = properties.lookObject()
+        com.orchel.catalog.g1.Bleeding(modifier) { bled ->
+            // census-batch-6: a looked carousel draws its look under every drawer set.
+            if (look != null) LookCarousel(model, look, bled) else DrawCarousel(model, bled)
+        }
     }
 
     @Composable
@@ -203,7 +256,10 @@ internal abstract class PageIndicatorComponent : A2uiComponent {
     @Composable
     final override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
         val count = (properties.bind(G4Schema.pageCount)?.toInt() ?: return).coerceIn(1, MAX_PAGES)
-        DrawPageIndicator(PageIndicatorModel(rememberSelection(properties, "current", count)), modifier)
+        val selection = rememberSelection(properties, "current", count)
+        // census-batch-5: a looked indicator draws its look under every drawer set.
+        properties.lookObject()?.let { return com.orchel.catalog.style.LookPageIndicator(selection, it, modifier) }
+        DrawPageIndicator(PageIndicatorModel(selection), modifier)
     }
 
     @Composable
@@ -232,10 +288,14 @@ internal abstract class VideoComponent : A2uiComponent {
 
     @Composable
     final override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
-        val playback = rememberPlayback(rememberMediaPlayer(properties.get(G4Schema.mediaUrl), SOURCES))
+        val url = properties.get(G4Schema.mediaUrl)
+        val playback = rememberPlayback(rememberMediaPlayer(url, SOURCES), atRest = playsAtRest(url, SOURCES), moment = momentOf(properties))
         val posterUrl = properties.get(G4Schema.posterUrl)
         val poster = if (posterUrl != null) rememberMediaImage(posterUrl, SOURCES) else null
-        DrawVideo(VideoModel(playback, poster, properties.bind(G4Schema.mediaDescription)?.takeIf { it.isNotBlank() }), modifier)
+        val model = VideoModel(playback, poster, properties.bind(G4Schema.mediaDescription)?.takeIf { it.isNotBlank() })
+        // census-batch-7: a looked video draws its look under every drawer set; playback stays Media3's.
+        properties.lookObject()?.let { return com.orchel.catalog.style.LookVideo(model, it, modifier.reportingStatus(poster)) }
+        DrawVideo(model, modifier.reportingStatus(poster))
     }
 
     @Composable
@@ -243,6 +303,11 @@ internal abstract class VideoComponent : A2uiComponent {
 }
 
 internal class AudioModel(val playback: Playback, val description: String?)
+
+/** A player's `position`, `duration` and `playing` (census-batch-7): the moment shown until its media has loaded. */
+@Composable
+private fun A2uiComponentScope.momentOf(properties: A2uiComponentProperties): Playback.Moment =
+    Playback.Moment.of(properties.bind(G4Schema.mediaPosition)?.toDouble(), properties.bind(G4Schema.mediaDuration)?.toDouble(), properties.bind(G4Schema.mediaPlaying))
 
 /** `AudioPlayer` (role media): its description as the title, and play and pause, seek and time; paused at start. */
 internal abstract class AudioPlayerComponent : A2uiComponent {
@@ -252,12 +317,26 @@ internal abstract class AudioPlayerComponent : A2uiComponent {
 
     @Composable
     final override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
-        val playback = rememberPlayback(rememberMediaPlayer(properties.get(G4Schema.mediaUrl), SOURCES))
-        DrawAudio(AudioModel(playback, properties.bind(G4Schema.mediaDescription)?.takeIf { it.isNotBlank() }), modifier)
+        val url = properties.get(G4Schema.mediaUrl)
+        val playback = rememberPlayback(rememberMediaPlayer(url, SOURCES), atRest = playsAtRest(url, SOURCES), moment = momentOf(properties))
+        val model = AudioModel(playback, properties.bind(G4Schema.mediaDescription)?.takeIf { it.isNotBlank() })
+        // census-batch-7: a looked player draws its look under every drawer set.
+        properties.lookObject()?.let { return com.orchel.catalog.style.LookAudioPlayer(model, it, modifier) }
+        DrawAudio(model, modifier)
     }
 
     @Composable
     abstract fun A2uiComponentScope.DrawAudio(model: AudioModel, modifier: Modifier)
+}
+
+/**
+ * Where [image]'s loading stands on the component's node ([mediaStatus]), as an Image and an Avatar
+ * report theirs: what the render worker and the tests wait on before a picture is captured.
+ */
+@Composable
+private fun Modifier.reportingStatus(image: MediaImage?): Modifier {
+    val status = image?.status ?: return this
+    return semantics { mediaStatus = status }
 }
 
 internal class ImageViewerModel(val image: MediaImage, val description: String, val zoom: ZoomState)
@@ -275,7 +354,10 @@ internal abstract class ImageViewerComponent : A2uiComponent {
     final override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
         val image = rememberMediaImage(properties.get(G4Schema.mediaUrl), SOURCES)
         val description = properties.bind(G4Schema.requiredDescription).orEmpty()
-        DrawImageViewer(ImageViewerModel(image, description, rememberZoomState()), modifier)
+        val model = ImageViewerModel(image, description, rememberZoomState())
+        // census-batch-7: a looked viewer draws its look under every drawer set; pinch, pan and double tap stay the platform's.
+        properties.lookObject()?.let { return com.orchel.catalog.style.LookImageViewer(model, it, modifier.reportingStatus(image)) }
+        DrawImageViewer(model, modifier.reportingStatus(image))
     }
 
     @Composable
@@ -309,8 +391,11 @@ internal abstract class TableComponent : A2uiComponent {
             TableColumn(header, field, column.get(G4Schema.columnNumeric) ?: false)
         }
         if (columns.isEmpty()) return
+        val model = TableModel(columns, records(properties.bind(G4Schema.tableRows)))
+        // census-batch-7: a looked table draws its look under every drawer set, in its parent's width (never bled).
+        properties.lookObject()?.let { return com.orchel.catalog.style.LookTable(model, it, modifier) }
         // Bleeds (design-foundations): spans the gutter and re-applies it inside (LocalBled).
-        com.orchel.catalog.g1.Bleeding(modifier) { bled -> DrawTable(TableModel(columns, records(properties.bind(G4Schema.tableRows))), bled) }
+        com.orchel.catalog.g1.Bleeding(modifier) { bled -> DrawTable(model, bled) }
     }
 
     @Composable
@@ -319,9 +404,39 @@ internal abstract class TableComponent : A2uiComponent {
 
 internal enum class ChartType { BAR, LINE, AREA, PIE, SPARKLINE }
 
-internal class ChartPoint(val label: String, val value: Double)
+/** One point: its [label] and [value]; a null value (catalog-reach) is a point still to come, drawn as pending and said with no value. */
+internal class ChartPoint(val label: String, val value: Double?) {
+    val pending: Boolean get() = value == null
 
-internal class ChartModel(val type: ChartType, val points: List<ChartPoint>, val description: String)
+    /** What the point says: "label: value", or its label alone while it is to come. */
+    val spoken: String get() = if (value == null) label else "$label: ${displayValue(value)}"
+}
+
+/** `Chart.height` (catalog-reach): the recipe part the plot's height comes from. */
+internal enum class ChartHeight(val wire: String, val part: String) {
+    SMALL("small", "plotSmall"), MEDIUM("medium", "plot"), LARGE("large", "plotLarge");
+
+    companion object {
+        fun of(wire: String?): ChartHeight = entries.firstOrNull { it.wire == (wire ?: com.orchel.catalog.g1.Defaults.chartHeight) } ?: MEDIUM
+    }
+}
+
+/**
+ * A chart as drawn: its marks, its points and its text alternative; catalog-reach adds the label of the
+ * point to stress ([highlight], null for none), whether the axis draws ([axis]: labels and baseline) and
+ * the plot's [height].
+ */
+internal class ChartModel(
+    val type: ChartType,
+    val points: List<ChartPoint>,
+    val description: String,
+    val highlight: String? = null,
+    val axis: Boolean = true,
+    val height: ChartHeight = ChartHeight.MEDIUM,
+) {
+    /** The index of the stressed point: the first whose label equals [highlight]; null for none or no match. */
+    val highlighted: Int? get() = highlight?.let { wanted -> points.indexOfFirst { it.label == wanted }.takeIf { it >= 0 } }
+}
 
 /**
  * `Chart` (role image): the marks drawn from the bound `data` by `labelField` and `valueField`, its
@@ -345,10 +460,22 @@ internal abstract class ChartComponent : A2uiComponent {
         val labelField = properties.get(G4Schema.chartLabelField) ?: return
         val valueField = properties.get(G4Schema.chartValueField) ?: return
         val points = records(properties.bind(G4Schema.chartData)).mapNotNull { record ->
-            val value = (record[valueField] as? Number)?.toDouble()?.takeIf { it.isFinite() } ?: return@mapNotNull null
+            // catalog-reach: a null value is a point still to come; any other value that is not a number is no point.
+            val raw = record[valueField]
+            val value = if (raw == null) null else (raw as? Number)?.toDouble()?.takeIf { it.isFinite() } ?: return@mapNotNull null
             ChartPoint(displayValue(record[labelField]), value)
         }
-        DrawChart(ChartModel(type, points, properties.bind(G4Schema.chartDescription).orEmpty()), modifier)
+        val model = ChartModel(
+            type = type,
+            points = points,
+            description = properties.bind(G4Schema.chartDescription).orEmpty(),
+            highlight = properties.bind(G4Schema.chartHighlight)?.takeIf { it.isNotEmpty() },
+            axis = properties.get(G4Schema.chartAxis)?.let { it != "none" } ?: com.orchel.catalog.g1.Defaults.chartAxisLabels,
+            height = ChartHeight.of(properties.get(G4Schema.chartHeight)),
+        )
+        // census-batch-7: a looked chart draws its look under every drawer set; its motion stays the platform's.
+        properties.lookObject()?.let { return com.orchel.catalog.style.LookChart(model, it, modifier) }
+        DrawChart(model, modifier)
     }
 
     @Composable
@@ -384,6 +511,11 @@ internal class TopAppBarModel(
     val title: String,
     val subtitle: String?,
     val navigation: BarNavigation?,
+    /**
+     * t3-gaps: the id of the part before the title, in the navigation button's place ([LeadingPart]): an Avatar, an
+     * Icon, or a Button holding one. A bar has one or the other, never both (`PROPERTY_EXCLUDES`).
+     */
+    val leading: String?,
     val actions: List<A2uiComponentReference>,
     val size: BarSize,
     val align: BarAlign?,
@@ -417,6 +549,20 @@ internal class TopAppBarModel(
         drawer?.trigger?.takeIf { navigation == BarNavigation.MENU }?.let { Modifier.overlayTrigger(it) } ?: Modifier
 }
 
+/**
+ * A TopAppBar's leading part (t3-gaps), drawn where every drawer draws its navigation button: a Button
+ * as itself, keeping its action, role and touch area (at least 48 dp, centred on its drawn box); an
+ * Avatar or an Icon alone as decoration, hidden from the screen reader (still drawn and named in the
+ * render map) so the bar reads its title first: the catalog's "decoration, read with the title".
+ */
+@Composable
+internal fun A2uiComponentScope.LeadingPart(leading: String, modifier: Modifier = Modifier) {
+    val state = observeA2uiComponentState(leading)
+    val type = (state as? A2uiComponentState.Success)?.component?.type
+    // Hidden as `reading: hidden` hides a part: one element merging it, never cleared, so the render map still names it.
+    DrawState(state, if (type == "Button") modifier else modifier.semantics(mergeDescendants = true) { hideFromAccessibility() })
+}
+
 /** The back action every pack's TopAppBar raises: the catalog's `flow.back`, which the renderer hands to the host. */
 internal val BACK_ACTION: Map<String, Any?> = mapOf("event" to mapOf("name" to BaseProfile.BACK_EVENT))
 
@@ -431,10 +577,13 @@ internal abstract class TopAppBarComponent : A2uiComponent {
         val title = properties.bind(G4Schema.barTitle) ?: return
         val scope = this
         val drawer = LocalScaffoldDrawer.current
+        val leading = if (G4Schema.barLeading in properties) properties.get(G4Schema.barLeading) else null
         val model = TopAppBarModel(
             title = title,
             subtitle = properties.bind(G4Schema.barSubtitle)?.takeIf { it.isNotBlank() },
-            navigation = BarNavigation.of(properties.get(G4Schema.barNavigation)).takeIf { it != BarNavigation.MENU || drawer != null },
+            // The validator refuses navigation beside a leading part; the part wins all the same.
+            navigation = BarNavigation.of(properties.get(G4Schema.barNavigation)).takeIf { leading == null && (it != BarNavigation.MENU || drawer != null) },
+            leading = leading,
             actions = if (G4Schema.barActions in properties) properties.bindChildReferences(G4Schema.barActions).orEmpty() else emptyList(),
             size = when (properties.get(G4Schema.barSize)) {
                 "medium" -> BarSize.MEDIUM
@@ -449,6 +598,8 @@ internal abstract class TopAppBarComponent : A2uiComponent {
             drawer = drawer,
             onBack = { scope.dispatchAction(BACK_ACTION) },
         )
+        // looked-controls: a looked bar keeps its title, navigation and actions, draws only its look and does not bleed.
+        properties.lookObject()?.let { return LookTopAppBar(model, it, modifier) }
         // Bleeds (design-foundations): spans the gutter and re-applies it inside (LocalBled).
         com.orchel.catalog.g1.Bleeding(modifier) { bled -> DrawTopAppBar(model, bled) }
     }
@@ -465,7 +616,10 @@ internal abstract class ToolbarComponent : A2uiComponent {
 
     @Composable
     final override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
-        DrawToolbar(properties.bindChildReferences(G4Schema.toolbarChildren).orEmpty(), modifier)
+        val children = properties.bindChildReferences(G4Schema.toolbarChildren).orEmpty()
+        // census-batch-6: a looked bar draws its look under every drawer set; its controls keep their own.
+        properties.lookObject()?.let { return LookToolbar(children, it, modifier) }
+        DrawToolbar(children, modifier)
     }
 
     @Composable
@@ -474,7 +628,14 @@ internal abstract class ToolbarComponent : A2uiComponent {
 
 // -- SearchBar ---------------------------------------------------------------------------------------
 
-internal class SearchBarModel(val value: String?, val placeholder: String, private val onChange: (String) -> Unit, private val onSubmit: () -> Unit) {
+internal class SearchBarModel(
+    val value: String?,
+    val placeholder: String,
+    private val onChange: (String) -> Unit,
+    private val onSubmit: () -> Unit,
+    /** census-batch-4 `enabled`: false, the bar takes no input, writes and raises nothing, and is announced disabled. */
+    val enabled: Boolean = true,
+) {
     /** What the person typed, written as `set` on the bound path. */
     fun change(text: String) = onChange(text)
 
@@ -493,12 +654,16 @@ internal abstract class SearchBarComponent : A2uiComponent {
         val input = stringInput(properties, "value")
         val action = properties.get(G4Schema.searchAction)
         val scope = this
+        val enabled = takesInput(properties, G4Schema.searchEnabled)
         val model = SearchBarModel(
             value = input.value,
             placeholder = properties.get(G4Schema.searchPlaceholder)?.takeIf { it.isNotBlank() } ?: G4Strings.SEARCH,
-            onChange = { input.write(it) },
-            onSubmit = { if (action != null) scope.dispatchAction(action) },
+            onChange = { if (enabled) input.write(it) },
+            onSubmit = { if (enabled && action != null) scope.dispatchAction(action) },
+            enabled = enabled,
         )
+        // census-batch-4: a looked bar draws its look under every drawer set.
+        properties.lookObject()?.let { return LookSearchBar(model, it, modifier) }
         DrawSearchBar(model, modifier)
     }
 
@@ -516,11 +681,16 @@ internal class NavigationBarModel(val items: List<NavigationItem>, val selection
     fun choose(index: Int) = onChoose(index)
 }
 
+/** The fewest destinations a `NavigationBar` draws ([G4Schema.navItems]). */
+private const val NAVIGATION_BAR_MIN_ITEMS = 2
+
 /**
  * `NavigationBar` (role tabList): two to five destinations, each icon and label, the selected one
  * marked, each raising its action. The marked one is the destination whose action navigates to the
  * route shown ([com.orchel.catalog.LocalShownRoute]) where there is one, else the two-way `selected`. As a `Scaffold`'s `navigation` at medium or expanded width it draws
- * as a rail ([LocalNavigationPlacement]), with the same `selected` path and actions.
+ * as a rail ([LocalNavigationPlacement]), with the same `selected` path and actions. A destination whose
+ * route is hidden ([com.orchel.catalog.LocalHiddenRoutes], screen-availability) is not drawn, and a bar
+ * that leaves with fewer than two is not drawn.
  */
 internal abstract class NavigationBarComponent : A2uiComponent {
     final override val name = "NavigationBar"
@@ -529,12 +699,17 @@ internal abstract class NavigationBarComponent : A2uiComponent {
 
     @Composable
     final override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
-        val items = properties.get(G4Schema.navItems).orEmpty().mapNotNull { item ->
+        val written = properties.get(G4Schema.navItems).orEmpty().mapNotNull { item ->
             val label = item.get(G4Schema.navLabel) ?: return@mapNotNull null
             NavigationItem(label, item.get(G4Schema.navIcon).orEmpty(), item.get(G4Schema.navAction), item.get(G4Schema.navBadge) ?: false)
         }
+        // A destination whose route is hidden is not drawn, and a bar left with fewer than its two is not drawn at all (screen-availability).
+        val hidden = com.orchel.catalog.LocalHiddenRoutes.current
+        val shownAt = written.indices.filterNot { hidden.hides(written[it].action) }
+        if (shownAt.size < written.size && shownAt.size < NAVIGATION_BAR_MIN_ITEMS) return
+        val items = shownAt.map { written[it] }
         if (items.isEmpty()) return
-        val bound = rememberSelection(properties, "selected", items.size)
+        val bound = rememberSelection(properties, "selected", written.size).over(shownAt)
         // The destination that is the screen shown is the one marked, on every screen carrying the bar:
         // a bar's `selected` lives in one surface's scope, so it cannot follow the person across screens.
         val shown = com.orchel.catalog.LocalShownRoute.current
@@ -545,6 +720,8 @@ internal abstract class NavigationBarComponent : A2uiComponent {
             selection.select(index)
             items.getOrNull(index)?.action?.let(scope::dispatchAction)
         }
+        // sdk-style: a looked bar draws itself, the same on every drawer set: the bar at compact width, its rail as a Scaffold's navigation at wider ones (census-batch-2).
+        properties.lookObject()?.let { return LookNavigationBar(model, it, modifier) }
         // As a Scaffold's navigation at medium width a rail, at expanded the expanded rail (window-size, canonical-layouts); a bar everywhere else.
         when (LocalNavigationPlacement.current) {
             NavigationPlacement.BAR -> DrawNavigationBar(model, modifier)

@@ -67,7 +67,7 @@ internal object G3Properties {
     /** catalog-range: an item's check mark and whether it is enabled, each a literal or a bound boolean. */
     val itemSelected = A2uiProperty.dynamicBoolean("selected", false, "A check mark on the item.")
     val itemEnabled = A2uiProperty.dynamicBoolean("enabled", false, "False draws a dimmed item that stays and raises nothing.")
-    val menuItems = A2uiProperty.nestedList("items", listOf(itemLabel, itemIcon, itemAction, itemDestructive, itemSelected, itemEnabled), true, "The menu's items.", 1, 16)
+    val menuItems = A2uiProperty.nestedObjectList("items", listOf(itemLabel, itemIcon, itemAction, itemDestructive, itemSelected, itemEnabled), true, "The menu's items.", 1, 16)
     val openOn = A2uiProperty.stringEnum("openOn", listOf("tap", "longPress"), false, "How the trigger opens the menu: a tap, or a long press as a context menu.")
     val menu = listOf(trigger, menuItems, openOn, weight)
 
@@ -76,11 +76,11 @@ internal object G3Properties {
     val alertText = A2uiProperty.dynamicString("text", false, "The statement or question under the title.")
     val answerLabel = A2uiProperty.string("label", true, "The answer's label.")
     val answerRole = A2uiProperty.stringEnum("role", listOf("default", "cancel", "destructive"), false, "Cancel is what back and Escape pick; destructive is drawn in the error style.")
-    val alertActions = A2uiProperty.nestedList("actions", listOf(answerLabel, action, answerRole), true, "One to three answers.", 1, 3)
+    val alertActions = A2uiProperty.nestedObjectList("actions", listOf(answerLabel, action, answerRole), true, "One to three answers.", 1, 3)
     val alert = listOf(overlayTrigger, overlayOpen, alertTitle, alertText, alertActions, weight)
     val sheetTitle = A2uiProperty.string("title", false, "The title.")
     val sheetText = A2uiProperty.string("text", false, "The text under the title.")
-    val sheetItems = A2uiProperty.nestedList("items", listOf(itemLabel, itemIcon, itemAction, itemDestructive, itemSelected, itemEnabled), true, "The actions.", 1, 8)
+    val sheetItems = A2uiProperty.nestedObjectList("items", listOf(itemLabel, itemIcon, itemAction, itemDestructive, itemSelected, itemEnabled), true, "The actions.", 1, 8)
     val cancelLabel = A2uiProperty.string("cancelLabel", false, "The cancel row's label; absent, the platform's own word.")
     val actionSheet = listOf(trigger, sheetTitle, sheetText, sheetItems, cancelLabel, weight)
 
@@ -114,20 +114,26 @@ internal object G3Properties {
     // -- ProgressIndicator, Meter ---------------------------------------------------------------------
     val shape = A2uiProperty.stringEnum("shape", listOf("linear", "circular"), false, "A bar or a ring.")
     val progressValue = A2uiProperty.dynamicNumber("value", false, "From 0 to 1; absent, indeterminate.")
-    val progressIndicator = listOf(shape, progressValue, label, weight)
+    /** catalog-reach: the indicator's colour, the brand's or a status family's fill. */
+    val progressTone = A2uiProperty.stringEnum("tone", listOf("brand", "neutral", "success", "warning", "error", "info"), false, "The indicator's colour: brand, or a status family's fill.")
+    val progressIndicator = listOf(shape, progressValue, label, progressTone, weight)
     val meterValue = A2uiProperty.dynamicNumber("value", true, "The measured value.")
     val min = A2uiProperty.number("min", false, "The least value (0 when absent).")
     val max = A2uiProperty.number("max", false, "The greatest value (1 when absent).")
     val low = A2uiProperty.number("low", false, "Below it the value is low.")
     val high = A2uiProperty.number("high", false, "Above it the value is high.")
-    val meter = listOf(requiredLabel, meterValue, min, max, low, high, shape, weight)
+    /** catalog-reach: the value as a whole percent of the range. */
+    val meterFormat = A2uiProperty.stringEnum("format", listOf("value", "percent"), false, "value, or percent: the share of the range as a whole percent.")
+    /** catalog-reach: the ring's size for `shape: circular`. */
+    val meterSize = A2uiProperty.stringEnum("size", listOf("small", "medium", "large"), false, "The ring's size; at large the label is inside it.")
+    val meter = listOf(requiredLabel, meterValue, min, max, low, high, shape, meterFormat, meterSize, weight)
 
     // -- Steps ----------------------------------------------------------------------------------------
     val stepTitle = A2uiProperty.string("title", true, "The step's title.")
     val stepDescription = A2uiProperty.string("description", false, "A line under the title.")
     val stepCaption = A2uiProperty.string("caption", false, "A short caption, such as a time.")
     val stepState = A2uiProperty.stringEnum("state", listOf("done", "current", "upcoming", "error"), false, "The step's own state; it wins over the set's current.")
-    val steps = A2uiProperty.nestedList("steps", listOf(stepTitle, stepDescription, stepCaption, stepState), true, "The steps, in order.", 2, 10)
+    val steps = A2uiProperty.nestedObjectList("steps", listOf(stepTitle, stepDescription, stepCaption, stepState), true, "The steps, in order.", 2, 10)
     val current = A2uiProperty.dynamicNumber("current", false, "The current step's index, from 0.")
     val orientation = A2uiProperty.stringEnum("orientation", listOf("horizontal", "vertical"), false, "A row, or a timeline down the side.")
     val stepsList = listOf(steps, current, orientation, weight)

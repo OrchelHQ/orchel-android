@@ -1,5 +1,10 @@
 package com.orchel.catalog.material.g1
 
+import com.orchel.catalog.ref
+import com.orchel.catalog.reportLooks
+import com.orchel.catalog.textLook
+import androidx.compose.ui.graphics.isSpecified
+import androidx.compose.ui.graphics.takeOrElse
 import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.a2ui.compose.ui.catalog.A2uiBasicCatalogV1
 import androidx.compose.foundation.layout.sizeIn
@@ -48,11 +53,15 @@ internal object MaterialText : TextContract() {
         val label = recipe.part("label", *look.details(recipe))
         val spoken = spokenName(accessibility, text)
         val control = com.orchel.catalog.g2.LocalControlLabel.current
+        val toneAround0 = LocalSurfaceTone.current
+        val contentNow = androidx.compose.material3.LocalContentColor.current
         val tone = if (control == null) LocalSurfaceTone.current?.forText(look.tone?.wire) else null
         val base = (control?.let { label.text.merge(it) } ?: label.text).copy(textAlign = LocalOrchelTextAlign.current, textDecoration = if (look.struck) TextDecoration.LineThrough else null)
         val style = if (tone != null) base.copy(color = tone) else base
+        // catalog-reach fix 2: a button's label stays on one line, ending in an ellipsis.
+        val oneLine = control != null && com.orchel.catalog.g2.LocalControlOneLine.current
         Expandable(
-            RichTextContract(maxLines, expandable),
+            if (oneLine) RichTextContract(1, false) else RichTextContract(maxLines, expandable),
             modifier,
             text = { textModifier, lines, overflowed ->
                 Text(
@@ -60,7 +69,18 @@ internal object MaterialText : TextContract() {
                     modifier = textModifier
                         .then(if (spoken != null) Modifier.semantics { contentDescription = spoken } else Modifier)
                         .then(if (isHeading(variant)) Modifier.semantics { heading() } else Modifier)
-                        .struck(look.struck),
+                        .struck(look.struck)
+                        .reportLooks {
+                            val toneAround = toneAround0
+                            val inkSource = when {
+                                tone != null && toneAround != null -> "tones.${toneAround.name}.${if (tone == toneAround.contentSub && tone != toneAround.content) "contentSub" else "content"}"
+                                style.color.isSpecified -> label.ref("content") ?: if (control != null) "inherited" else "property"
+                                // A label inside a control takes the control's ink (the map's rule 2).
+                                control != null -> "inherited"
+                                else -> "inherited"
+                            }
+                            listOf(label.textLook("label", ink = style.color.takeOrElse { contentNow }, inkSource = inkSource, font = style, fontSource = if (control != null) "control.label" else label.ref("type")))
+                        },
                     style = style,
                     maxLines = lines ?: Int.MAX_VALUE,
                     overflow = if (lines != null) TextOverflow.Ellipsis else TextOverflow.Clip,

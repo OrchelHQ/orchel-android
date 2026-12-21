@@ -1,10 +1,12 @@
 package com.orchel.renderer
 
+import com.orchel.catalog.icons.IconBook
+import com.orchel.core.icons.ReleaseIcons
 import androidx.a2ui.compose.runtime.A2uiMessageParser
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.a2ui.compose.ui.A2uiMessageProcessor
+import androidx.a2ui.compose.runtime.A2uiMessageProcessor
 import androidx.a2ui.model.processor.A2uiActionInterceptor
 import androidx.a2ui.model.processor.A2uiMessageProcessor
 import androidx.a2ui.model.processor.A2uiSurfaceModel
@@ -48,7 +50,7 @@ import kotlinx.serialization.json.jsonPrimitive
  * Adapter around the AndroidX A2UI processor for the base profile's flow: one processor holds
  * every surface on the stack by its surface id. Only validated A2UI 1.0 messages reach [present];
  * private values enter through [hydrate] as locally built `updateDataModel` messages. Everything the
- * processor is fed goes through [A2uiV09Adapter] first, since AndroidX `1.0.0-alpha02` reads only
+ * processor is fed goes through [A2uiV09Adapter] first, since AndroidX `1.0.0-alpha03` reads only
  * the v0.9 wire (a2ui-1-0). Every action is consumed
  * here and handed to the host: refresh and back, which carry no context, navigate, whose route and
  * item position (when the route takes one) the host turns into a handle, and any other event as an
@@ -122,6 +124,23 @@ class SurfaceRenderer(
 
     /** The pack [surfaceId] was presented under, which [OrchelSurface] draws it with. */
     fun packOf(surfaceId: String): CatalogPack = surfacePacks[surfaceId] ?: pack
+
+    /** The release's icons the next surface presented draws with (sdk-icons-from-data); null draws none. */
+    @Volatile
+    var icons: IconBook? = null
+        private set
+
+    /** The icons each surface's definition was presented or replaced under. */
+    @Volatile
+    private var surfaceIcons: Map<String, IconBook?> = emptyMap()
+
+    /** A release was activated: its icons draw from the next definition presented; null with no release. */
+    fun icons(next: ReleaseIcons?) {
+        icons = next?.let(IconBook::of)
+    }
+
+    /** The icons [surfaceId]'s definition was presented under, which [OrchelSurface] provides to its components. */
+    fun iconsOf(surfaceId: String): IconBook? = if (surfaceId in surfaceIcons) surfaceIcons[surfaceId] else icons
 
     /**
      * Every registered action is consumed here; nothing reaches the processor's outbound path. A
@@ -303,6 +322,20 @@ class SurfaceRenderer(
         feed(Expressions.seal(update))
     }
 
+    private val _hiddenRoutes = MutableStateFlow<Set<String>>(emptySet())
+
+    /**
+     * The routes whose controls are not drawn (screen-availability): every surface leaves out a
+     * navigation control whose action leads to one, and draws any other component without that action
+     * ([com.orchel.catalog.LocalHiddenRoutes]). Empty until the shell names some ([hide]).
+     */
+    val hiddenRoutes: StateFlow<Set<String>> = _hiddenRoutes.asStateFlow()
+
+    /** The shell's routes that are off and not yet released, each time they change. */
+    fun hide(routes: Set<String>) {
+        _hiddenRoutes.value = routes
+    }
+
     private val _selections = MutableStateFlow<Map<String, NavigationSelection>>(emptyMap())
 
     /**
@@ -321,6 +354,8 @@ class SurfaceRenderer(
     fun present(messages: List<JsonObject>) {
         for (message in messages) {
             message["createSurface"]?.jsonObject?.get("surfaceId")?.jsonPrimitive?.content?.let { surfacePacks = surfacePacks + (it to pack) }
+            // A definition draws the icons of the release it came with, presented or replaced in place.
+            message["updateComponents"]?.jsonObject?.get("surfaceId")?.jsonPrimitive?.content?.let { surfaceIcons = surfaceIcons + (it to icons) }
             noteRoot(message)
             val resolved = if ("updateComponents" in message) Expressions.seal(resolveSizes(message)) else message
             feed(resolved)
@@ -337,10 +372,11 @@ class SurfaceRenderer(
         val update = message["updateComponents"]?.jsonObject ?: return message
         val surface = update["surfaceId"]?.jsonPrimitive?.content ?: return message
         val components = update["components"]?.jsonArray?.map { it.jsonObject } ?: return message
-        var noted = sized[surface].orEmpty()
+        // One copy per message, not one per component (lazy-list: a copy each made a screen of 5,000 quadratic).
+        val noted = LinkedHashMap(sized[surface].orEmpty())
         for (component in components) {
             val id = component["id"]?.jsonPrimitive?.content ?: continue
-            noted = if (SizeMaps.hasMap(component)) noted + (id to component) else noted - id
+            if (SizeMaps.hasMap(component)) noted[id] = component else noted.remove(id)
         }
         sized = sized + (surface to noted)
         if (components.none(SizeMaps::hasMap)) return message
@@ -353,13 +389,14 @@ class SurfaceRenderer(
         val update = message["updateComponents"]?.jsonObject ?: return
         val surface = update["surfaceId"]?.jsonPrimitive?.content ?: return
         val components = update["components"]?.jsonArray?.mapNotNull { it as? JsonObject } ?: return
-        var known = kinds[surface].orEmpty()
-        var header = headers[surface].orEmpty()
+        // One copy per message, not one per component (lazy-list: a copy each made a screen of 5,000 quadratic).
+        val known = HashMap(kinds[surface].orEmpty())
+        val header = HashSet(headers[surface].orEmpty())
         for (component in components) {
             val id = (component["id"] as? JsonPrimitive)?.content ?: continue
             val type = (component["component"] as? JsonPrimitive)?.content ?: continue
-            known = known + (id to type)
-            header = if (type == IMAGE && (component["variant"] as? JsonPrimitive)?.content == HEADER) header + id else header - id
+            known[id] = type
+            if (type == IMAGE && (component["variant"] as? JsonPrimitive)?.content == HEADER) header += id else header -= id
         }
         kinds = kinds + (surface to known)
         headers = headers + (surface to header)
@@ -368,7 +405,11 @@ class SurfaceRenderer(
         val type = (root["component"] as? JsonPrimitive)?.content
         // A template's children are repeated items, never a top bar.
         val first = ((root["children"] as? JsonArray)?.firstOrNull() as? JsonPrimitive)?.content
-        _roots.update { it + (surface to SurfaceRoot(type == BaseProfile.SCAFFOLD, type == COLUMN, first?.let(known::get) == TOP_APP_BAR, first, hero = first != null && first in header)) }
+        val styled = type != BaseProfile.SCAFFOLD && root["style"] is JsonObject
+        // looked-controls: a Scaffold's looked top runs its fill under the status bar, so the surface leaves it the clearance.
+        val topId = (root["top"] as? JsonPrimitive)?.content
+        val lookedTop = topId != null && components.any { (it["id"] as? JsonPrimitive)?.content == topId && it["look"] is JsonObject }
+        _roots.update { it + (surface to SurfaceRoot(type == BaseProfile.SCAFFOLD, type == COLUMN, first?.let(known::get) == TOP_APP_BAR, first, hero = first != null && first in header, scaffoldTop = root["top"] != null, styled = styled, lookedTop = lookedTop)) }
     }
 
     /**
@@ -421,6 +462,7 @@ class SurfaceRenderer(
         kinds = kinds - surfaceId
         headers = headers - surfaceId
         surfacePacks = surfacePacks - surfaceId
+        surfaceIcons = surfaceIcons - surfaceId
         sized = sized - surfaceId
         // The pane class and the selection are the host's, which sets them by the stack, not by a surface's presentation.
     }
@@ -438,7 +480,26 @@ class SurfaceRenderer(
  * and whether its first child, [firstChild], is a `TopAppBar` or a [hero], a header `Image`
  * (core-components), which starts at the surface's top with no gutter above it.
  */
-data class SurfaceRoot(val scaffold: Boolean, val column: Boolean, val topBar: Boolean, val firstChild: String? = null, val hero: Boolean = false)
+data class SurfaceRoot(
+    val scaffold: Boolean,
+    val column: Boolean,
+    val topBar: Boolean,
+    val firstChild: String? = null,
+    val hero: Boolean = false,
+    /** A root Scaffold with a `top` (catalog-reach): it clears the status bar above itself; without one its body does ([com.orchel.catalog.g1.LocalScaffoldTopClear]). */
+    val scaffoldTop: Boolean = false,
+    /**
+     * sdk-style: a root with a `style` (not a Scaffold) draws its own box: the surface lays it bare,
+     * with no gutter, no gutter above it and no content-width cap, clearing only the status bar.
+     */
+    val styled: Boolean = false,
+    /**
+     * looked-controls: a root Scaffold whose `top` has a `look` (sent with the root): the bar's fill runs
+     * up under the status bar, so the surface hands it the clearance ([com.orchel.catalog.g1.LocalTopBarInset])
+     * rather than placing the Scaffold below it.
+     */
+    val lookedTop: Boolean = false,
+)
 
 private const val TOP_APP_BAR = "TopAppBar"
 private const val IMAGE = "Image"

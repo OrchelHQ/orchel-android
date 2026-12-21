@@ -38,6 +38,21 @@ val publicationDir: Provider<Directory> = providers.gradleProperty("orchel.publi
     .orElse(layout.buildDirectory.dir("publication-repo"))
 val mirrorUrl = "https://github.com/OrchelHQ/orchel-android"
 
+// one-layout-engine: every Android module's JVM tests (Robolectric) load the canvas's layout engine built
+// for this machine (catalog-base's buildLayoutEngine, layout-engine/build.sh).
+subprojects {
+    listOf("com.android.library", "com.android.application").forEach { plugin ->
+        pluginManager.withPlugin(plugin) {
+            tasks.withType<Test>().configureEach {
+                dependsOn(":catalog-base:buildLayoutEngine")
+                val os = if (System.getProperty("os.name").lowercase().contains("mac")) "dylib" else "so"
+                systemProperty("orchel.layout.lib", rootProject.file("layout-engine/build/out/host/liborchel_layout.$os").absolutePath)
+                providers.gradleProperty("orchel.layoutDebug").orNull?.let { systemProperty("orchel.layout.debug", it) }
+            }
+        }
+    }
+}
+
 subprojects {
     pluginManager.withPlugin("com.vanniktech.maven.publish") {
         group = "ai.orchel"

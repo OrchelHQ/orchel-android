@@ -1,5 +1,6 @@
 package com.orchel.catalog.orchel.g3
 
+import com.orchel.catalog.icons.iconRole
 import androidx.a2ui.compose.runtime.A2uiComponentProperties
 import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.a2ui.compose.ui.A2uiComponent
@@ -25,6 +26,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import com.orchel.catalog.LocalOrchelContentColor
+import com.orchel.catalog.PartLook
+import com.orchel.catalog.overlay.overlayPanel
+import com.orchel.catalog.paddingSources
+import com.orchel.catalog.ref
+import com.orchel.catalog.reportLooks
+import com.orchel.catalog.surfaceLook
+import com.orchel.catalog.with
 import com.orchel.catalog.g3.G3Child
 import com.orchel.catalog.g3.G3Properties
 import com.orchel.catalog.g3.G3Strings
@@ -78,32 +86,45 @@ internal object OrchelModal : A2uiComponent {
             val outer = recipe.part("containerOuter")
             val titleStyle = recipe.part("title")
             val content = recipe.part("content")
+            val sheet = recipe.part("containerSide")
+            // The panel is the overlay's drawn box; under a ruler it reports its look.
+            val marked = Modifier.overlayPanel().reportLooks {
+                listOf(
+                    when {
+                        // A full-screen sheet is the window's fill: no corner, no shadow.
+                        fullScreen -> panel.surfaceLook("container", shadowed = false, edged = false).let { PartLook("container", fill = it.fill, source = it.source - "radius") }
+                        // Rounded on its leading edge by the side sheet's corner.
+                        side -> panel.surfaceLook("container").with(PartLook("container", radius = sheet.radius, source = buildMap { sheet.ref("radius")?.let { put("radius", it) } }))
+                        else -> panel.surfaceLook("container")
+                    }.with(PartLook("container", padding = listOf(panel.paddingY, panel.paddingX, panel.paddingY, panel.paddingX), source = panel.paddingSources())),
+                )
+            }
             val container = when {
-                fullScreen -> Modifier.fillMaxSize().background(panel.background).safeDrawingPadding()
+                fullScreen -> Modifier.fillMaxSize().background(panel.background).then(marked).safeDrawingPadding()
                 side -> {
-                    val sheet = recipe.part("containerSide")
                     // Rounded on its leading edge only: it meets the window's trailing edge.
                     val shape = RoundedCornerShape(topStart = sheet.corner, bottomStart = sheet.corner, topEnd = ZeroCornerSize, bottomEnd = ZeroCornerSize)
-                    Modifier.fillMaxHeight().widthIn(max = sheet.width).fillMaxWidth().partPanel(panel, shape)
+                    Modifier.fillMaxHeight().widthIn(max = sheet.width).fillMaxWidth().partPanel(panel, shape).then(marked)
                 }
-                else -> Modifier.padding(horizontal = outer.paddingX, vertical = outer.paddingY).widthIn(max = panel.width).partPanel(panel)
+                else -> Modifier.padding(horizontal = outer.paddingX, vertical = outer.paddingY).widthIn(max = panel.width).partPanel(panel).then(marked)
             }
+            val close = Modifier.targetLooks(recipe.part("close"), "close", glyph = iconRole("close"))
             CompositionLocalProvider(LocalOrchelContentColor provides panel.content) {
                 Column(container.padding(horizontal = panel.paddingX, vertical = panel.paddingY)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(titleStyle.gap)) {
-                        if (fullScreen) OrchelIconButton("close", G3Strings.CLOSE, recipe, "close", { opening.close() })
+                        if (fullScreen) OrchelIconButton(iconRole("close"), G3Strings.CLOSE, recipe, "close", { opening.close() }, close)
                         if (title != null) {
                             OrchelText(
                                 title,
                                 titleStyle,
-                                Modifier.weight(1f).then(if (fullScreen) Modifier else Modifier.padding(start = titleStyle.paddingX)).semantics { heading() },
+                                Modifier.weight(1f).then(if (fullScreen) Modifier else Modifier.padding(start = titleStyle.paddingX)).semantics { heading() }.textLooks(titleStyle, "title"),
                             )
                         } else {
                             Box(Modifier.weight(1f))
                         }
-                        if (!fullScreen) OrchelIconButton("close", G3Strings.CLOSE, recipe, "close", { opening.close() })
+                        if (!fullScreen) OrchelIconButton(iconRole("close"), G3Strings.CLOSE, recipe, "close", { opening.close() }, close)
                     }
-                    Box(Modifier.weight(1f, fill = fullScreen || side).verticalScroll(rememberScrollState()).padding(horizontal = content.paddingX, vertical = content.paddingY)) {
+                    Box(Modifier.weight(1f, fill = fullScreen || side).verticalScroll(rememberScrollState()).reportLooks { listOf(content.surfaceLook("content", inset = true)) }.padding(horizontal = content.paddingX, vertical = content.paddingY)) {
                         G3Child(contentId)
                     }
                 }

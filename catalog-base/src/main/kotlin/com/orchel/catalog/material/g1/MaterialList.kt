@@ -19,10 +19,10 @@ import com.orchel.catalog.orchel.PackListDrawer
 import com.orchel.catalog.recipe
 
 /**
- * [com.orchel.catalog.Material3Pack]'s `List`: the shared eager list ([PackListDrawer]), its pull to
+ * [com.orchel.catalog.Material3Pack]'s `List`: the shared list ([PackListDrawer]), its pull to
  * refresh (catalog-range) Material's `PullToRefreshBox` with Material's indicator in the `List`
  * recipe's `refresh` colour, at Material's positional threshold. The list does not scroll itself (it
- * is laid out eagerly inside the surface), so the box's nested-scroll pull is never offered; the
+ * is laid out in the surface's own scroll), so the box's nested-scroll pull is never offered; the
  * shared pull gesture drives the box's state instead, and the indicator stays while the action waits.
  */
 internal object MaterialList : PackListDrawer() {

@@ -42,13 +42,14 @@ internal object MaterialScaffold : ScaffoldContract() {
             ScaffoldLayout(
                 style,
                 m,
-                surface = { container, content -> Surface(container, shape = style.shape, color = style.background, content = content) },
+                surface = { container, content -> Surface(container, shape = style.shape, color = style.background, shadowElevation = style.elevationLevel, content = content) },
                 body = { Child(parts.body, it) },
                 bottom = parts.bottom?.let { id -> { Child(id, it) } },
                 navigation = parts.navigation?.let { id -> { Child(id, it) } },
                 top = parts.top?.let { id -> { Child(id, it) } },
                 fab = parts.floating?.let { id -> { Child(id, it) } },
                 floatingStyle = recipe("Scaffold").part("floating"),
+                bare = parts.bare,
             )
         }
         val drawerId = parts.drawer ?: return layout(modifier)

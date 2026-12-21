@@ -1,5 +1,6 @@
 package com.orchel.catalog.orchel.g2
 
+import com.orchel.catalog.icons.iconRole
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -46,7 +47,7 @@ internal object OrchelLink : LinkComponent() {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Label(linkText(model, label.content), label.type, if (host != null) label.content else LocalOrchelContentColor.current)
-            if (host != null) Glyph("openInNew", label.content, size = label.iconSize)
+            if (host != null) Glyph(iconRole("openInNew"), label.content, size = label.iconSize)
         }
     }
 }

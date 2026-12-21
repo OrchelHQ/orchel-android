@@ -1,5 +1,6 @@
 package com.orchel.catalog.material.g1
 
+import com.orchel.catalog.icons.orBlank
 import com.orchel.catalog.g1.heroBleed
 import androidx.a2ui.compose.runtime.A2uiComponentProperties
 import androidx.a2ui.compose.runtime.A2uiComponentScope
@@ -27,7 +28,8 @@ import com.orchel.catalog.g1.contentScaleOf
 import com.orchel.catalog.g1.g1Tag
 import com.orchel.catalog.g1.mediaStatus
 import com.orchel.catalog.g1.recipeState
-import com.orchel.catalog.icons.OrchelIcons
+import com.orchel.catalog.icons.catalogIcon
+import com.orchel.catalog.icons.iconRole
 import com.orchel.catalog.media.MediaImage
 import com.orchel.catalog.media.rememberMediaImage
 import com.orchel.catalog.recipe
@@ -83,7 +85,7 @@ internal object MaterialImage : A2uiBasicCatalogV1.Image {
         ) {
             if (image.status != MediaImage.Status.LOADED) Box(Modifier.fillMaxSize().background(placeholder.background))
             if (image.status == MediaImage.Status.FAILED || image.status == MediaImage.Status.REFUSED) {
-                Icon(OrchelIcons.get("brokenImage")!!, contentDescription = null, tint = placeholder.content, modifier = Modifier.size(placeholder.iconSize))
+                Icon(catalogIcon(iconRole("brokenImage")).orBlank(), contentDescription = null, tint = placeholder.content, modifier = Modifier.size(placeholder.iconSize))
             }
             image.painter?.let { Image(it, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = contentScaleOf(fit), alpha = look.alpha(recipe), colorFilter = look.filter) }
             look.Scrim(this, recipe)

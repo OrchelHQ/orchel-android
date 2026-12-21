@@ -1,5 +1,8 @@
 package com.orchel.catalog.orchel.g2
 
+import androidx.compose.ui.draw.alpha
+import com.orchel.catalog.LocalOrchelTokens
+import com.orchel.catalog.icons.iconRole
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -18,6 +21,12 @@ import androidx.compose.ui.state.ToggleableState
 import com.orchel.catalog.g2.CheckBoxComponent
 import com.orchel.catalog.g2.CheckBoxModel
 import com.orchel.catalog.recipe
+import com.orchel.catalog.glyphLook
+import com.orchel.catalog.reportLooks
+import com.orchel.catalog.surfaceLook
+import com.orchel.catalog.textLook
+import com.orchel.catalog.ref
+import com.orchel.catalog.with
 import com.orchel.catalog.unstyled.focusRing
 import com.orchel.catalog.unstyled.g2.StateIndicator
 import com.orchel.catalog.unstyled.g2.UnstyledTriStateCheckbox
@@ -46,7 +55,10 @@ internal object OrchelCheckBox : CheckBoxComponent() {
         UnstyledTriStateCheckbox(
             value = model.state,
             onClick = model.onToggle,
-            modifier = modifier.heightIn(min = box.minHeight),
+            enabled = model.enabled,
+            // Disabled (looked-controls `enabled`): the whole row at the pack's disabled opacity.
+            modifier = modifier.alpha(if (model.enabled) 1f else LocalOrchelTokens.current.opacity.disabled).heightIn(min = box.minHeight)
+                .reportLooks { listOf(recipe.part("label", *if (model.description != null) arrayOf("Title") else emptyArray()).textLook("label")) },
             interactionSource = interactions,
         ) {
             Row(
@@ -62,13 +74,17 @@ internal object OrchelCheckBox : CheckBoxComponent() {
                             .focusRing(interactions, width = focused.focusRingWidth, color = focused.focusRing, shape = shape, offset = focused.focusRingWidth)
                             .size(box.width, box.height)
                             .background(box.background, shape)
-                            .border(box.borderWidth, box.border, shape),
+                            .border(box.borderWidth, box.border, shape)
+                            .reportLooks {
+                                val mark = when (model.state) { ToggleableState.On -> "check"; ToggleableState.Indeterminate -> "remove"; ToggleableState.Off -> null }
+                                listOf(box.surfaceLook("box", ink = if (mark != null) box.content else null, inkSource = box.ref("content")).let { if (mark != null) it.with(box.glyphLook("box", mark)) else it })
+                            },
                         indication = recipe.indication("box"),
                     ) { state ->
                         Box(Modifier.size(box.width, box.height), contentAlignment = Alignment.Center) {
                             when (state) {
-                                ToggleableState.On -> Glyph("check", box.content, size = box.iconSize)
-                                ToggleableState.Indeterminate -> Glyph("remove", box.content, size = box.iconSize)
+                                ToggleableState.On -> Glyph(iconRole("check"), box.content, size = box.iconSize)
+                                ToggleableState.Indeterminate -> Glyph(iconRole("remove"), box.content, size = box.iconSize)
                                 ToggleableState.Off -> Unit
                             }
                         }

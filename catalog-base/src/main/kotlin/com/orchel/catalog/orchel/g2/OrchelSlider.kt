@@ -26,6 +26,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.semantics.disabled
+import com.orchel.catalog.LocalOrchelTokens
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.key.Key
@@ -50,6 +53,7 @@ import com.orchel.catalog.g2.SliderComponent
 import com.orchel.catalog.g2.SliderModel
 import com.orchel.catalog.g2.rangeThumbName
 import com.orchel.catalog.g2.sliderStepActions
+import com.orchel.catalog.orchel.packShadow
 import com.orchel.catalog.recipe
 import com.orchel.catalog.unstyled.focusRing
 import kotlin.math.abs
@@ -84,7 +88,14 @@ internal object OrchelSlider : SliderComponent() {
         val shownStart = start ?: model.value
         val shownEnd = end ?: model.valueEnd
         val current by rememberUpdatedState(model)
-        Column(modifier, verticalArrangement = Arrangement.spacedBy(label.gap)) {
+        // census-batch-4 `enabled`: disabled, the whole slider at the pack's disabled opacity, announced disabled.
+        val enabled = model.enabled
+        Column(
+            modifier
+                .alpha(if (enabled) 1f else LocalOrchelTokens.current.opacity.disabled)
+                .then(if (enabled) Modifier else Modifier.semantics { disabled() }),
+            verticalArrangement = Arrangement.spacedBy(label.gap),
+        ) {
             Row(Modifier.fillMaxWidth().clearAndSetSemantics {}, verticalAlignment = Alignment.CenterVertically) {
                 Label(model.label.orEmpty(), label.type, label.content, Modifier.weight(1f))
                 Label(listOfNotNull(model.valueText(shownStart), shownEnd?.let(model::valueText)).joinToString(" – "), labelValue.type, labelValue.content)
@@ -109,7 +120,7 @@ internal object OrchelSlider : SliderComponent() {
                 Canvas(
                     Modifier
                         .matchParentSize()
-                        .pointerInput(rtl, widthPx) {
+                        .then(if (!enabled) Modifier else Modifier.pointerInput(rtl, widthPx) {
                             awaitEachGesture {
                                 val down = awaitFirstDown()
                                 val m = current
@@ -130,7 +141,7 @@ internal object OrchelSlider : SliderComponent() {
                                 }
                                 if (moveEnd) end?.let { if (it != m.valueEnd) m.onValueEnd(it) } else start?.let { if (it != m.value) m.onValue(it) }
                             }
-                        },
+                        }),
                 ) {
                     val y = size.height / 2
                     val stroke = track.height.toPx()
@@ -187,6 +198,10 @@ internal object OrchelSlider : SliderComponent() {
                     name?.let { contentDescription = it }
                     stateDescription = model.valueText(value)
                     progressBarRangeInfo = ProgressBarRangeInfo(value, bounds, model.steps)
+                    if (!model.enabled) {
+                        disabled()
+                        return@semantics
+                    }
                     setProgress { target ->
                         val next = model.snap(target.coerceIn(bounds.start, bounds.endInclusive))
                         if (next == value) false else { write(next); true }
@@ -194,6 +209,7 @@ internal object OrchelSlider : SliderComponent() {
                     customActions = sliderStepActions(stepName, value, model.step, write)
                 }
                 .onKeyEvent { event ->
+                    if (!model.enabled) return@onKeyEvent false
                     if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
                     when (event.key) {
                         Key.DirectionRight, Key.DirectionUp -> { write(value + model.step); true }
@@ -203,13 +219,14 @@ internal object OrchelSlider : SliderComponent() {
                         else -> false
                     }
                 }
-                .focusable(interactionSource = interactions),
+                .focusable(enabled = model.enabled, interactionSource = interactions),
             contentAlignment = Alignment.Center,
         ) {
             Box(
                 Modifier
                     .focusRing(interactions, width = focused.focusRingWidth, color = focused.focusRing, shape = thumb.shape, offset = focused.focusRingWidth)
                     .size(thumb.width, thumb.height)
+                    .packShadow(thumb.elevation, thumb.shape)
                     .background(thumb.background, thumb.shape)
                     .border(thumb.borderWidth, thumb.border, thumb.shape),
             )

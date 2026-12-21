@@ -1,5 +1,6 @@
 package com.orchel.catalog.orchel.g1
 
+import com.orchel.catalog.icons.iconRole
 import androidx.compose.ui.graphics.isSpecified
 
 import androidx.compose.ui.draw.drawWithContent
@@ -46,6 +47,8 @@ import androidx.compose.ui.semantics.collectionItemInfo
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.orchel.catalog.LocalOrchelContentColor
 import com.orchel.catalog.PartStyle
@@ -67,8 +70,14 @@ import com.orchel.catalog.overlay.Overlay
 import com.orchel.catalog.overlay.OverlayKind
 import com.orchel.catalog.overlay.overlayTrigger
 import com.orchel.catalog.overlay.rememberOverlayTrigger
+import com.orchel.catalog.orchel.packShadow
 import com.orchel.catalog.partSurface
 import com.orchel.catalog.recipe
+import com.orchel.catalog.glyphLook
+import com.orchel.catalog.ref
+import com.orchel.catalog.reportLooks
+import com.orchel.catalog.surfaceLook
+import com.orchel.catalog.textLook
 import com.orchel.catalog.unstyled.UnstyledButton
 import com.orchel.catalog.unstyled.focusRing
 
@@ -110,7 +119,12 @@ internal object OrchelListItem : ListItemContract() {
         // On the gutter the highlight sits inside the cell by its own inset and the content keeps the cell's
         // inset; inside a container the highlight is the row, and the row has no side inset at all.
         val ring = if (onGutter) PaddingValues(horizontal = highlight.paddingX, vertical = highlight.paddingY) else PaddingValues()
-        val inner = if (onGutter) PaddingValues(horizontal = (container.paddingX - highlight.paddingX).coerceAtLeast(0.dp), vertical = (container.paddingY - highlight.paddingY).coerceAtLeast(0.dp)) // layout: the inset less the highlight's, never negative
+        // The inset less the highlight's is taken in whole pixels (pack-parity): two paddings each rounded
+        // on their own can come to a pixel more than the one inset they split (4 and 12 dp at 2.625 are
+        // 11 and 32 px, not 42), which made a cell a dp taller than the pack.
+        val density = LocalDensity.current
+        fun rest(inset: Dp, ring: Dp): Dp = with(density) { (inset.roundToPx() - ring.roundToPx()).coerceAtLeast(0).toDp() }
+        val inner = if (onGutter) PaddingValues(horizontal = rest(container.paddingX, highlight.paddingX), vertical = rest(container.paddingY, highlight.paddingY))
         else PaddingValues(vertical = container.paddingY)
         val interactions = remember { MutableInteractionSource() }
         val live = recipe.live(interactions)
@@ -129,11 +143,24 @@ internal object OrchelListItem : ListItemContract() {
                     // A segment of a grouped or inset List: the fill only, the group drawing the one edge round it
                     // and each row after the first a single hairline divider of the same edge above it.
                     segment != null -> Modifier.background(container.background, shape).then(if (segment.index > 0) Modifier.topRule(container.borderWidth, container.border) else Modifier)
-                    onGutter -> Modifier.partSurface(container, shape)
+                    onGutter -> Modifier.packShadow(container.elevation, shape).partSurface(container, shape)
                     spec.selected -> Modifier.background(container.background, shape)
                     else -> Modifier
                 },
             )
+            .reportLooks {
+                val cell = segment != null || onGutter || spec.selected
+                val look = container.surfaceLook("container", fill = if (cell) container.background else null, shadowed = onGutter)
+                listOfNotNull(
+                    // A segment draws its fill and a hairline above it, the group its one edge; off the gutter, no edge.
+                    if (onGutter && segment == null) look else com.orchel.catalog.PartLook("container", fill = look.fill, radius = if (cell) look.radius else null, source = look.source.filterKeys { it == "fill" || (cell && it == "radius") }),
+                    spec.icon?.let { recipe.part("leadingIcon").glyphLook("leading", it) },
+                    spec.overline?.let { overline.textLook("overline") },
+                    headline.textLook("headline", ink = headline.content.takeOrElse { contentColor }, inkSource = if (headline.content.isSpecified) headline.ref("content") else "inherited"),
+                    spec.supporting?.let { supporting.textLook("supporting") },
+                    if (spec.trailing == null && spec.chevron) recipe.part("trailingChevron").glyphLook("trailing", "chevronRight") else null,
+                )
+            }
         val content = @Composable {
             val lit = live.part("containerHighlight")
             Row(
@@ -157,7 +184,7 @@ internal object OrchelListItem : ListItemContract() {
                 }
                 when {
                     spec.trailing != null -> scope.Child(spec.trailing)
-                    spec.chevron -> recipe.part("trailingChevron").let { Glyph("chevronRight", it.content, size = it.iconSize) }
+                    spec.chevron -> recipe.part("trailingChevron").let { Glyph(iconRole("chevronRight"), it.content, size = it.iconSize) }
                 }
             }
         }
@@ -191,6 +218,19 @@ internal object OrchelListItem : ListItemContract() {
         // The swipe row takes the layout; the cell's own node (one merged button with the row's text) the contract's semantics.
         val (semantics, layout) = modifier.splitSemantics()
         SwipeRow(swipe, layout.overlayTrigger(trigger).clip(shape), actions = { leading, close -> SwipePanel(if (leading) swipe.leading else swipe.trailing, recipe, close) }) { cell(semantics) }
+        Overlay(menu, onDismiss = { menu = false }, kind = OverlayKind.ANCHORED, trigger = trigger) { SwipeMenu(swipe) { menu = false } }
+    }
+
+    /** census-batch-4: a looked row's swipe in this pack's drawing: the row follows the finger over the action panels; a long press opens them as a menu. */
+    @Composable
+    override fun A2uiComponentScope.Swiped(swipe: SwipeSpec, shape: Shape, modifier: Modifier, cell: @Composable (Modifier, (() -> Unit)?) -> Unit) {
+        val recipe = recipe("ListItem")
+        var menu by remember { mutableStateOf(false) }
+        val trigger = rememberOverlayTrigger()
+        val (semantics, layout) = modifier.splitSemantics()
+        SwipeRow(swipe, layout.overlayTrigger(trigger).clip(shape), actions = { leading, close -> SwipePanel(if (leading) swipe.leading else swipe.trailing, recipe, close) }) {
+            cell(semantics, if (swipe.longPressMenu) ({ menu = true }) else null)
+        }
         Overlay(menu, onDismiss = { menu = false }, kind = OverlayKind.ANCHORED, trigger = trigger) { SwipeMenu(swipe) { menu = false } }
     }
 

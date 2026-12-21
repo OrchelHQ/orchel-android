@@ -1,5 +1,8 @@
 package com.orchel.catalog.orchel.g1
 
+import com.orchel.catalog.icons.iconRole
+import com.orchel.catalog.icons.orBlank
+import com.orchel.catalog.g1.ownSize
 import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicText
@@ -42,12 +45,14 @@ internal object OrchelAvatar : AvatarContract() {
         val image = rememberMediaImage(url, setOf(MediaSource.ASSET))
         val recipe = recipe("Avatar", states = setOfNotNull(image.status.recipeState.takeIf { url != null }))
         // The size's step (core-components: `xsmall` to `xlarge`), the frame and its initials alike.
-        val container = recipe.part("container", size.detail)
-        val label = recipe.part("initials", size.detail)
+        // catalog-reach `tone`: the frame in the tone's fill, its initials in its content colour.
+        val container = marks.frame(recipe.part("container", size.detail))
+        val label = marks.initials(recipe.part("initials", size.detail))
         // catalog-range: the ring round the frame (`ring<Brand|Family>`) and the status dot (`status<Family>`).
         val ring = marks.ringDetail?.let { recipe.part("ring", it) }
         val status = marks.status?.let { recipe.part("status", it.detail) }
-        MarkedAvatar(marks, ring, status, container.shape, modifier) { marked ->
+        // The size step's frame: its own size, never stretched by a Row or Column (renderer-parity).
+        MarkedAvatar(marks, ring, status, container.shape, modifier.ownSize()) { marked ->
         UnstyledAvatar(
             painter = image.painter,
             modifier = marked
@@ -70,7 +75,7 @@ internal object OrchelAvatar : AvatarContract() {
                         BasicText(initials, style = label.text.unscaled(), maxLines = 1)
                     } else {
                         // The symbol keeps its proportion of the frame, whatever size the pack gives it.
-                        UnstyledIcon(catalogIcon("person", container.width * 0.6f)!!, contentDescription = null, tint = label.content, modifier = Modifier.size(container.width * 0.6f))
+                        UnstyledIcon(catalogIcon(iconRole("person"), container.width * 0.6f).orBlank(), contentDescription = null, tint = label.content, modifier = Modifier.size(container.width * 0.6f))
                     }
                 }
             },

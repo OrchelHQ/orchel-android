@@ -40,6 +40,7 @@ internal val MaterialG1 = PackGroup.of(
         MaterialText,
         MaterialIcon,
         MaterialImage,
+        com.orchel.catalog.g1.ShapeComponent,
         MaterialAvatar,
         MaterialBadge,
         MaterialSkeleton,
@@ -58,7 +59,7 @@ internal val MaterialG1 = PackGroup.of(
         "Box" to setOf("container", "children"),
         // Equal cells in eager rows.
         "Grid" to setOf("container", "children"),
-        // PackList: every item eagerly, at the stack spacing; the empty component alone when a bound list has none (ListContract).
+        // PackList: the items at the stack spacing, past 40 only those in view (lazy-list); the empty component alone when a bound list has none (ListContract).
         "List" to setOf("container", "items", "empty", "refresh"),
         // Material's outlined (A2UI), elevated or filled card and its child.
         "Card" to setOf("container", "body"),
@@ -72,6 +73,8 @@ internal val MaterialG1 = PackGroup.of(
         "Icon" to setOf("glyph"),
         // The loaded picture over its placeholder.
         "Image" to setOf("image", "placeholder", "scrim"),
+        // The shared path drawing (census-batch-3), the same under every drawer set.
+        "Shape" to setOf("drawing"),
         // The round frame, the picture, the initials.
         "Avatar" to setOf("container", "image", "initials", "ring", "status"),
         // Material's Badge, on the anchor through BadgedBox.

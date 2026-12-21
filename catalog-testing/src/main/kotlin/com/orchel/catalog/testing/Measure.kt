@@ -96,8 +96,13 @@ fun SemanticsNode.textLabel(): String =
 
 /** Screen capture through UiAutomation (PixelCopy-based capture fails on some emulator GPU modes). */
 object Evidence {
+    /** Whether this runs on the JVM under Robolectric rather than on a device (native-components). */
+    val onJvm: Boolean get() = android.os.Build.FINGERPRINT == "robolectric"
+
+    /** Where evidence is written: the app's external files on a device, the module's `build/evidence` on the JVM. */
     val dir: File by lazy {
-        File(InstrumentationRegistry.getInstrumentation().targetContext.getExternalFilesDir(null), "evidence").apply { mkdirs() }
+        val root = if (onJvm) File("build") else InstrumentationRegistry.getInstrumentation().targetContext.getExternalFilesDir(null)
+        File(root, "evidence").apply { mkdirs() }
     }
 
     fun capture(name: String? = null): Bitmap {

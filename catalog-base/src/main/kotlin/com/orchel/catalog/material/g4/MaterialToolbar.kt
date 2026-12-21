@@ -15,7 +15,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
 import com.orchel.catalog.g4.ChildRef
@@ -37,7 +36,9 @@ internal object MaterialToolbar : ToolbarComponent() {
         val scope = this
         HorizontalFloatingToolbar(
             expanded = true,
-            modifier = modifier.fillMaxWidth().semantics { isTraversalGroup = true }.clip(container.shape),
+            // No clip here: the toolbar's own shape clips its content, and a clip round it would cut off
+            // the floating shadow it draws outside its bounds (renderer-parity, census S7).
+            modifier = modifier.fillMaxWidth().semantics { isTraversalGroup = true },
             contentPadding = PaddingValues(vertical = container.paddingY),
             shape = container.shape,
             expandedShadowElevation = container.elevationLevel,

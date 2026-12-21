@@ -10,6 +10,8 @@ import com.orchel.core.protocol.ClientAdvertisement
 import com.orchel.core.protocol.CompositionEnvelope
 import com.orchel.core.protocol.SdkInfo
 import com.orchel.core.protocol.SessionContract
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -40,7 +42,7 @@ interface CatalogRules {
 }
 
 /**
- * The pinned catalog profile `com.orchel/base@10`, the one base version this build supports and
+ * The pinned catalog profile `com.orchel/base@14`, the one base version this build supports and
  * advertises, on the A2UI 1.0 wire (a2ui-1-0; [PROTOCOL]); its theme preset keeps
  * `com.orchel/base@1` ([THEME]). Values mirror
  * orchel-platform/packages/contracts/base-profile/manifest.json; `BaseProfileTest`
@@ -50,7 +52,7 @@ interface CatalogRules {
 object BaseProfile {
     /** The A2UI wire token the device validates and advertises: exactly 1.0 (a2ui-1-0); any other, `v0.9` included, is unsupported. */
     const val PROTOCOL = "1.0"
-    const val CATALOG_ID = "com.orchel/base@10"
+    const val CATALOG_ID = "com.orchel/base@14"
     const val THEME = "com.orchel/base@1"
     const val ENVELOPE_FORMAT = CompositionEnvelope.FORMAT
     const val SDK_VERSION = "0.1.0"
@@ -61,8 +63,10 @@ object BaseProfile {
      * The rules this process runs under, fixed by the first read, so nothing derived from them can go
      * stale: [install] after that throws. A binary has one catalog.
      */
-    private class ActiveRules(own: CatalogRules?) {
+    private class ActiveRules(own: CatalogRules?, ownDigests: Map<String, String>) {
         val catalogId: String = own?.catalogId ?: CATALOG_ID
+        /** Every component compiled in, base and own, to its contract digest (native-components, D5). */
+        val componentDigests: Map<String, String> = BaseComponentDigests.components + ownDigests
         val components: Map<String, ComponentRule> = BaseCatalogRules.components + own?.components.orEmpty()
         val recipeContracts: Map<String, RecipeContract> = BaseCatalogRules.recipeContracts + own?.recipeContracts.orEmpty()
         val twoWay: List<TwoWayInput> = BaseCatalogRules.twoWay + own?.twoWay.orEmpty()
@@ -107,36 +111,55 @@ object BaseProfile {
     }
 
     private var installed: CatalogRules? = null
+    private var installedDigests: Map<String, String> = emptyMap()
 
     @Volatile
     private var resolved: ActiveRules? = null
     private val lock = CoreLock()
 
     private val rules: ActiveRules
-        get() = resolved ?: lock.withLock { resolved ?: ActiveRules(installed).also { resolved = it } }
+        get() = resolved ?: lock.withLock { resolved ?: ActiveRules(installed, installedDigests).also { resolved = it } }
 
     /**
-     * Adds a binary's own components to the catalog, once, before anything reads it. Installing the
-     * same rules again does nothing; other rules, a read before the install, or a name of the base's
-     * throw.
+     * Adds a binary's own components to the catalog, once, before anything reads it, with each one's
+     * contract digest ([componentDigests], generated with them as `AppCatalog.componentDigests`), which
+     * the build advertises beside the base's (native-components, D5). Installing the same rules again
+     * does nothing; other rules, a read before the install, a name of the base's, or digests that are
+     * not exactly the own components' throw.
      */
-    fun install(own: CatalogRules) = lock.withLock {
+    fun install(own: CatalogRules, componentDigests: Map<String, String>) = lock.withLock {
         if (installed === own) return@withLock
+        require(componentDigests.keys == own.components.keys) {
+            "the component digests ${componentDigests.keys.sorted()} don't match the components ${own.components.keys.sorted()}"
+        }
+        require(componentDigests.values.all { DIGEST.matches(it) }) { "a component digest is not sha256: and 32 hex characters" }
         check(installed == null) { "this binary already has the catalog ${installed?.catalogId}" }
         check(resolved == null) { "the catalog was read before it was installed: install ${own.catalogId} first, when the app starts" }
         val clashes = own.components.keys intersect BaseCatalogRules.components.keys
         require(clashes.isEmpty()) { "$clashes are base components" }
         installed = own
+        installedDigests = componentDigests.toMap()
     }
 
     /** Tests only: back to no install and nothing read, for a platform without reflection (Kotlin/Native). */
     internal fun forgetForTests() = lock.withLock {
         installed = null
+        installedDigests = emptyMap()
         resolved = null
     }
 
     /** The identity this binary advertises and validates: [CATALOG_ID], or the installed catalog's. */
     val catalogId: String get() = rules.catalogId
+
+    /**
+     * Every component this binary holds, base and own, to its contract digest (native-components, D5):
+     * [BaseComponentDigests] and the installed catalog's, generated at build time and never computed
+     * here. What [advertisement] sends as `components` and what a release's screens are judged by.
+     */
+    val componentDigests: Map<String, String> get() = rules.componentDigests
+
+    /** A contract digest's shape: `sha256:` and 32 lowercase hex characters. */
+    private val DIGEST = Regex("^sha256:[0-9a-f]{32}$")
 
     /** How bundles are signed (hot-bundle-delivery, decision 2); the key is the manifest's `signing.publicKey`. */
     object Signing {
@@ -168,12 +191,13 @@ object BaseProfile {
     ): ClientAdvertisement = ClientAdvertisement(
         envelopes = listOf(ENVELOPE_FORMAT),
         protocols = listOf(PROTOCOL),
-        catalogs = listOf(catalogId),
+        catalog = catalogId,
+        components = componentDigests,
         themes = listOf(theme),
         actions = advertisedActions(installed),
         effects = honouredEffects.map { it.name.lowercase() },
         sdk = SdkInfo(PLATFORM_NAME, SDK_VERSION),
-        bundle = bundle,
+        activeBundle = bundle,
         locale = locale,
         features = features,
         plugins = advertisedPlugins(installed),
@@ -225,8 +249,16 @@ object BaseProfile {
     /** `accounts` (account-events): this build runs the five account events and shows a flow's `signedOut` route. */
     const val FEATURE_ACCOUNTS = "accounts"
 
+    /**
+     * `availability` (screen-availability): this build reads the session contract's `off`, keeps a route
+     * that is off closed and answers a load refused `ROUTE_OFF`. A composition server sends `off` only
+     * to a build that advertises this (the contract is parsed strictly), and a bundle whose flow carries
+     * an availability rule requires it.
+     */
+    const val FEATURE_AVAILABILITY = "availability"
+
     /** The optional runtime features this build supports, which it advertises and a bundle's `requires.features` is checked against. */
-    val features: List<String> = listOf(FEATURE_PANES, FEATURE_ENVIRONMENT, FEATURE_FLOW_SWITCH, FEATURE_FLOW_REPLACE, FEATURE_ACCOUNTS)
+    val features: List<String> = listOf(FEATURE_PANES, FEATURE_ENVIRONMENT, FEATURE_FLOW_SWITCH, FEATURE_FLOW_REPLACE, FEATURE_ACCOUNTS, FEATURE_AVAILABILITY)
 
     /** The contract a service that supports exactly this profile answers with. */
     val contract: SessionContract get() = rules.contract
@@ -304,19 +336,36 @@ object BaseProfile {
      */
     val functionReturnTypes: Map<String, String> get() = BaseCatalogRules.functionReturnTypes
 
-    /** The catalog's `$defs.IconName`: the names an `icon` property may take. */
-    val iconNames: Set<String> by lazy { BaseCatalogRules.iconNames.toSet() }
+    /**
+     * Whether [name] is in the form the catalog's `$defs.IconName` takes (base@13, project-icons): an
+     * icon of the project's set, lower-case words joined by hyphens, at most 64 characters. Which
+     * names a release may use is its icons part's (rule ICON), never a list here.
+     */
+    fun isIconName(name: String): Boolean = name.length <= BaseCatalogRules.ICON_NAME_MAX && BaseCatalogRules.ICON_NAME.matches(name)
 
     /**
-     * Each status family's glyph by catalog icon name (`icons/status.json`, core-components): what a
-     * Banner's disc and a Toast's glyph draw for a tone, in the pack's own icon set.
+     * The roles every icons part draws (the icon library's `sets.json` `roles`): the icons the
+     * components draw themselves (close, check, the chevrons, star …), by role name.
+     */
+    val iconRoles: List<String> get() = BaseCatalogRules.iconRoles
+
+    /** The roles that flip in a right-to-left layout (`sets.json` `mirroredRoles`). */
+    val mirroredRoles: Set<String> get() = BaseCatalogRules.mirroredRoles
+
+    /**
+     * Each status family's glyph by role (`icons/status.json`, core-components, project-icons): what a
+     * Banner's disc and a Toast's glyph draw for a tone, the release's own drawing of that role.
      */
     val statusIcons: Map<String, String> get() = BaseCatalogRules.statusIcons
 
     object Budgets {
-        const val SURFACE_RESPONSE_BYTES = 262_144
+        /**
+         * One download, of any kind, is at most this many bytes (twenty-eighth decision D7): a composed
+         * screen and a bundle alike. A screen is bounded by its bytes, never by a count of its components.
+         */
+        const val DOWNLOAD_BYTES = 1_048_576
+        const val SURFACE_RESPONSE_BYTES = DOWNLOAD_BYTES
         const val MESSAGES_PER_SURFACE = 16
-        const val GRAPH_NODES = 128
         const val GRAPH_DEPTH = 16
         const val PRIVATE_RESPONSE_BYTES = 262_144
         const val PRIVATE_RECORDS = 100
@@ -324,8 +373,8 @@ object BaseProfile {
         const val BINDING_DEADLINE_MS = 5_000L
         /** A declared action or a session-state read; a timeout is retried once with the same key. */
         const val ACTION_DEADLINE_MS = 5_000L
-        /** A bundle holds a few templates; anything larger is refused as a unit. */
-        const val BUNDLE_BYTES = 1_048_576
+        /** A release's index and each of its parts is one download; anything larger is refused as `BUNDLE_LIMIT` (`indexBytes`, `partBytes`). */
+        const val BUNDLE_BYTES = DOWNLOAD_BYTES
         const val BUNDLE_DEADLINE_MS = 8_000L
     }
 
@@ -439,9 +488,10 @@ object BaseProfile {
          * A `dynamicString` that may bind: a literal up to [maxLength] (matching [pattern] when given), a
          * path binding, or (where [allowCall]) an expression. With [classes] (catalog-range:
          * `Countdown.to`) a binding reads only a declared string of one of those classes, never private
-         * text.
+         * text. A literal shorter than [minLength] (the catalog's own minimum, `Rating.label`'s 1) is
+         * refused; a binding is not measured.
          */
-        data class BindableText(val maxLength: Int, val allowCall: Boolean = false, val classes: Set<String>? = null, val pattern: String? = null) : PropertyRule
+        data class BindableText(val maxLength: Int, val allowCall: Boolean = false, val classes: Set<String>? = null, val pattern: String? = null, val minLength: Int = 0) : PropertyRule
         /** A literal string: a `literalString`, or a `dynamicString` that may not bind. */
         data class LiteralString(val minLength: Int, val maxLength: Int, val pattern: String? = null) : PropertyRule
         /** A literal number within its bounds; whole when [integer]. */
@@ -490,26 +540,49 @@ object BaseProfile {
          * whose `leading` and `trailing` are object lists). It never binds as a whole.
          */
         data class Object(val fields: Map<String, PropertyRule>) : PropertyRule
+        /**
+         * style-vocabulary (base@14): a `style` or a `look`, a literal object judged by the catalog's own
+         * `$defs` entry [def] (`ContainerStyle`, `ButtonLook`, …) as [StyleSchema] reads it: no binding,
+         * call or size map anywhere in it, no key its definition lacks, every value of its shape.
+         */
+        data class Style(val def: String) : PropertyRule
     }
 
     /**
      * How one property of a component is matched by a [CrossRule] (catalog-range): [Present], one of
-     * literal values ([OneOf], present and equal to one), or none of them ([NoneOf], absent or equal to
-     * none). Mirrors `_matches` in `orchel_contracts/component_rules.py`.
+     * literal values ([OneOf], present and equal to one), none of them ([NoneOf], absent or equal to
+     * none), or (style-vocabulary) [Literal], present and a literal string, number or boolean, not a
+     * binding or a call. The key is a property or (style-vocabulary) a dotted path into an object
+     * property (`style.runs`), matched on the value there ([at]). Mirrors `_matches` in
+     * `orchel_contracts/component_rules.py`.
      */
     sealed interface Match {
         fun matches(component: JsonObject, key: String): Boolean
 
         data object Present : Match {
-            override fun matches(component: JsonObject, key: String): Boolean = key in component
+            override fun matches(component: JsonObject, key: String): Boolean = at(component, key) != null
         }
 
         data class OneOf(val values: List<JsonPrimitive>) : Match {
-            override fun matches(component: JsonObject, key: String): Boolean = component[key].let { it is JsonPrimitive && it in values }
+            override fun matches(component: JsonObject, key: String): Boolean = at(component, key).let { it is JsonPrimitive && it in values }
         }
 
         data class NoneOf(val values: List<JsonPrimitive>) : Match {
-            override fun matches(component: JsonObject, key: String): Boolean = component[key].let { it == null || it !in values }
+            override fun matches(component: JsonObject, key: String): Boolean = at(component, key).let { it == null || it !in values }
+        }
+
+        data object Literal : Match {
+            override fun matches(component: JsonObject, key: String): Boolean = at(component, key).let { it is JsonPrimitive && it !is JsonNull }
+        }
+
+        companion object {
+            /** The value at [key] of [component]: a property, or a dotted path into one (`style.runs`); null when absent. */
+            fun at(component: JsonObject, key: String): JsonElement? {
+                if ('.' !in key) return component[key]
+                var node: JsonElement? = component
+                for (part in key.split('.')) node = (node as? JsonObject)?.get(part) ?: return null
+                return node
+            }
         }
     }
 
@@ -537,6 +610,36 @@ object BaseProfile {
 
         /** When [condition] matches, the surface's root is a Scaffold holding every one of [slots]: a `menu` bar needs a drawer. */
         data class RootHas(override val component: String, val condition: Map<String, Match>, val slots: List<String>) : CrossRule
+
+        /**
+         * style-vocabulary: at least one of [properties] is present, a Row's `children` unless its `style`
+         * draws it as a shape. Judged with the component's shape (a missing required property's
+         * `MESSAGE_SCHEMA` on the device; the platform's `PROPERTY_REQUIRED`).
+         */
+        data class AtLeastOne(override val component: String, val properties: List<String>) : CrossRule
+
+        /** style-vocabulary: when [condition] matches, none of [excluded] is present (`PROPERTY_EXCLUDES`): a Row's `style` refuses its `spacing`. */
+        data class Excludes(override val component: String, val condition: Map<String, Match>, val excluded: List<String>) : CrossRule
+
+        /**
+         * style-vocabulary: when [condition] matches, nothing the component holds, however deep, through
+         * every reference the catalog's kinds name, is one of [types] (`PROPERTY_DEPENDS`): a part the
+         * screen reader skips holds no control.
+         */
+        data class NoDescendant(override val component: String, val condition: Map<String, Match>, val types: Set<String>) : CrossRule
+
+        /**
+         * t3-gaps: the component the property [part] names is one of [kinds], and one of a type [holding]
+         * lists holds exactly one child, of the types listed (`LEADING_PART`): a TopAppBar's `leading` is
+         * an Avatar, an Icon, or a Button holding an Avatar or an Icon. A part naming no component is the
+         * graph stage's to refuse.
+         */
+        data class Part(
+            override val component: String,
+            val part: String,
+            val kinds: Set<String>,
+            val holding: Map<String, Set<String>>,
+        ) : CrossRule
     }
 
     /** The manifest's rules across properties and places (catalog-range), the base's only; none before base@10. */
@@ -624,7 +727,11 @@ object BaseProfile {
     /** The families a pack can name and be sure of on any device; the rest are a host's, or the device's. */
     val carriedFamilies: Set<String> get() = fonts.keys
 
-    val componentIdPattern = Regex("^[A-Za-z][A-Za-z0-9_-]{0,63}$")
+    /**
+     * A component id (child-list-uncapped): a UAX #31 identifier, as A2UI 1.0 requires of every
+     * component id (`user_card`, never `user-card`), so the core refuses what upstream would.
+     */
+    val componentIdPattern = Regex("^[A-Za-z][A-Za-z0-9_]{0,63}$")
     val absolutePathPattern = Regex("^(/[A-Za-z0-9_-]+)+$")
     val relativePathPattern = Regex("^[A-Za-z][A-Za-z0-9_-]*$")
 }

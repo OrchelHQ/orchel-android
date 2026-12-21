@@ -16,7 +16,8 @@ import com.orchel.catalog.g2.ExternalLinks
 import com.orchel.catalog.g2.LinkComponent
 import com.orchel.catalog.g2.LinkModel
 import com.orchel.catalog.g2.linkText
-import com.orchel.catalog.icons.OrchelIcons
+import com.orchel.catalog.icons.catalogIcon
+import com.orchel.catalog.icons.iconRole
 import com.orchel.catalog.recipe
 
 /**
@@ -43,7 +44,7 @@ internal object MaterialLink : LinkComponent() {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(linkText(model, label.content), style = label.type, color = if (host != null) label.content else LocalContentColor.current)
-            if (host != null) OrchelIcons.get("openInNew")?.let { Icon(it, contentDescription = null, modifier = Modifier.size(label.iconSize), tint = label.content) }
+            if (host != null) catalogIcon(iconRole("openInNew"))?.let { Icon(it, contentDescription = null, modifier = Modifier.size(label.iconSize), tint = label.content) }
         }
     }
 }

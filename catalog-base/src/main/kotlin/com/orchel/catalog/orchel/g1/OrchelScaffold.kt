@@ -18,6 +18,7 @@ import com.orchel.catalog.g4.leadingEdgeDrag
 import com.orchel.catalog.orchel.Child
 import com.orchel.catalog.orchel.g4.OrchelScaffoldDrawer
 import com.orchel.catalog.overlay.rememberOverlayTrigger
+import com.orchel.catalog.orchel.packShadow
 import com.orchel.catalog.partSurface
 import com.orchel.catalog.recipe
 
@@ -37,13 +38,15 @@ internal object OrchelScaffold : ScaffoldContract() {
             ScaffoldLayout(
                 style,
                 m,
-                surface = { container, content -> Box(container.partSurface(style)) { content() } },
+                // The bottom is pinned: its elevation falls upward, on what scrolls under it.
+                surface = { container, content -> Box(container.packShadow(style.elevation, style.shape, upward = true).partSurface(style)) { content() } },
                 body = { Child(parts.body, it) },
                 bottom = parts.bottom?.let { id -> { Child(id, it) } },
                 navigation = parts.navigation?.let { id -> { Child(id, it) } },
                 top = parts.top?.let { id -> { Child(id, it) } },
                 fab = parts.floating?.let { id -> { Child(id, it) } },
                 floatingStyle = recipe("Scaffold").part("floating"),
+                bare = parts.bare,
                 float = recipe("Scaffold").part("bodyClearance").height.takeOrElse { 0.dp }, // layout: no clearance, a docked bar
             )
         }

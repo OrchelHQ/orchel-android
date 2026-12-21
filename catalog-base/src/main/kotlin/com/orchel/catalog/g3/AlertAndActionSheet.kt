@@ -1,5 +1,6 @@
 package com.orchel.catalog.g3
 
+import com.orchel.catalog.overlay.OpensWhenDrawnOpen
 import androidx.a2ui.compose.runtime.A2uiComponentProperties
 import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.a2ui.compose.ui.A2uiComponent
@@ -135,11 +136,12 @@ internal abstract class ActionSheetComponent : A2uiComponent {
     @Composable
     final override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
         val triggerId = properties.get(G3Properties.trigger) ?: return
-        val entries = properties.get(G3Properties.sheetItems).orEmpty().take(ActionSheetContract.MAX_ITEMS)
+        val entries = shownItems(properties.get(G3Properties.sheetItems).orEmpty().take(ActionSheetContract.MAX_ITEMS))
         if (entries.isEmpty()) return
         val title = properties.get(G3Properties.sheetTitle)?.takeIf { it.isNotBlank() }
         val text = properties.get(G3Properties.sheetText)?.takeIf { it.isNotBlank() }
         var open by rememberSaveable { mutableStateOf(false) }
+        OpensWhenDrawnOpen { open = true }
         val trigger = rememberOverlayTrigger()
         val scope = this
         val values = menuItemValues(entries)

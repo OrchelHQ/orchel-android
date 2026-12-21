@@ -1,5 +1,6 @@
 package com.orchel.catalog.material.g4
 
+import com.orchel.catalog.icons.orBlank
 import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -18,7 +19,8 @@ import com.orchel.catalog.g4.AudioModel
 import com.orchel.catalog.g4.AudioPlayerComponent
 import com.orchel.catalog.g4.G4Strings
 import com.orchel.catalog.g4.politeStatus
-import com.orchel.catalog.icons.OrchelIcons
+import com.orchel.catalog.icons.catalogIcon
+import com.orchel.catalog.icons.iconRole
 import com.orchel.catalog.recipe
 
 /**
@@ -36,9 +38,9 @@ internal object MaterialAudioPlayer : AudioPlayerComponent() {
         OutlinedCard(modifier.fillMaxWidth().semantics { isTraversalGroup = true }) {
             Column(Modifier.padding(horizontal = panel.paddingX, vertical = panel.paddingY), verticalArrangement = Arrangement.spacedBy(panel.gap)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(title.gap)) {
-                    Icon(OrchelIcons.get("musicNote")!!, contentDescription = null, tint = recipe.part("controlsIcon").content)
+                    Icon(catalogIcon(iconRole("musicNote")).orBlank(), contentDescription = null, tint = recipe.part("controlsIcon").content)
                     Text(model.description ?: "Audio", Modifier.weight(1f), style = title.type, color = title.content)
-                    Text(G4Strings.status(model.playback.status), Modifier.politeStatus(), style = status.type, color = status.content)
+                    Text(G4Strings.status(model.playback.shown), Modifier.politeStatus(), style = status.type, color = status.content)
                 }
                 MaterialMediaControls(model.playback, recipe)
             }

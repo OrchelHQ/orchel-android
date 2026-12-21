@@ -38,6 +38,7 @@ import androidx.compose.ui.semantics.collectionItemInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.password
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -182,7 +183,9 @@ fun Modifier.choiceItem(index: Int, horizontal: Boolean = false): Modifier = sem
 /**
  * A Stepper's value as one adjustable element: its label and value (with "minimum" or "maximum"
  * when reached), the range, `setProgress`, increment and decrement as custom actions, a polite live
- * region so each step is announced, and arrows, Home and End when it has key focus.
+ * region so each step is announced, and arrows, Home and End when it has key focus. Disabled (the
+ * proof gate's TalkBack walk, 18 December 2026), it is announced disabled and offers no way to change
+ * it: no `setProgress`, no step actions, no keys.
  */
 fun Modifier.stepperValue(model: StepperModel): Modifier = clearAndSetSemantics {
     role = Role.ValuePicker
@@ -190,13 +193,17 @@ fun Modifier.stepperValue(model: StepperModel): Modifier = clearAndSetSemantics 
     stateDescription = model.valueText
     liveRegion = LiveRegionMode.Polite
     progressBarRangeInfo = ProgressBarRangeInfo(model.value.toFloat(), model.min.toFloat()..model.max.toFloat())
-    setProgress { target -> model.set(target.toDouble()) }
-    customActions = listOf(
-        CustomAccessibilityAction("Increase") { model.increment() },
-        CustomAccessibilityAction("Decrease") { model.decrement() },
-    )
+    if (model.enabled) {
+        setProgress { target -> model.set(target.toDouble()) }
+        customActions = listOf(
+            CustomAccessibilityAction("Increase") { model.increment() },
+            CustomAccessibilityAction("Decrease") { model.decrement() },
+        )
+    } else {
+        disabled()
+    }
 }.onKeyEvent { event ->
-    if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+    if (event.type != KeyEventType.KeyDown || !model.enabled) return@onKeyEvent false
     when (event.key) {
         Key.DirectionUp, Key.DirectionRight -> { model.increment(); true }
         Key.DirectionDown, Key.DirectionLeft -> { model.decrement(); true }

@@ -4,10 +4,10 @@
 agp = "9.4.1"
 kotlin = "2.4.20"
 composeBom = "2026.09.00"
-# Over the BOM's 1.4.0: material3-a2ui alpha02 pulls 1.5.0-alpha28 and Compose 1.13.0-alpha03 onto
+# Over the BOM's 1.4.0: material3-a2ui alpha02 and alpha03 pull 1.5.0-alpha28 and Compose 1.13.0-alpha03 onto
 # the runtime classpath, so the BOM's version was compile-only (style-packs, 4 Nov 2026).
 material3 = "1.5.0-beta02"
-a2ui = "1.0.0-alpha02"
+a2ui = "1.0.0-alpha03"
 kotlinxSerialization = "1.12.0"
 coroutines = "1.11.0"
 okhttp = "5.5.1"
@@ -41,6 +41,9 @@ biometric = "1.1.0"
 # Publishing to Maven Central (sdk-publish): the Central Portal, in-memory signing and Kotlin
 # Multiplatform in one plugin. The newest stable on Maven Central (0.37.0 of 21 Jun 2026); read 2 Dec 2026.
 mavenPublish = "0.37.0"
+# Play's in-app update (store-release), in `shell` alone: the immediate flow when the installed version is
+# below the environment's minimum. The newest on Google Maven (2.1.0, 22 May 2023); read 5 Dec 2026.
+playAppUpdate = "2.1.0"
 
 [libraries]
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "kotlinxSerialization" }
@@ -90,6 +93,7 @@ robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "
 roborazzi = { group = "io.github.takahirom.roborazzi", name = "roborazzi", version.ref = "roborazzi" }
 roborazzi-compose = { group = "io.github.takahirom.roborazzi", name = "roborazzi-compose", version.ref = "roborazzi" }
 roborazzi-junit-rule = { group = "io.github.takahirom.roborazzi", name = "roborazzi-junit-rule", version.ref = "roborazzi" }
+play-app-update = { group = "com.google.android.play", name = "app-update", version.ref = "playAppUpdate" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

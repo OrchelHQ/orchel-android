@@ -11,8 +11,13 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -37,6 +42,7 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.collapse
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.heading
@@ -113,15 +119,60 @@ internal object G4Strings {
  * (no player) is [Status.FAILED] and its controls are disabled.
  */
 @Stable
-internal class Playback(val player: Player?) {
+internal class Playback(val player: Player?, atRest: Boolean = false) {
     enum class Status { LOADING, PAUSED, PLAYING, ENDED, FAILED }
 
-    var status by mutableStateOf(if (player == null) Status.FAILED else Status.LOADING)
+    /** The moment a player shows until its media has loaded (census-batch-7: `position`, `duration`, `playing`); never sought to or played from. */
+    @Immutable
+    data class Moment(val positionMs: Long = 0L, val durationMs: Long = 0L, val playing: Boolean = false) {
+        companion object {
+            val NONE = Moment()
+
+            /** From the properties' seconds; a length unknown (absent or 0) leaves the position's share 0. */
+            fun of(position: Double?, duration: Double?, playing: Boolean?): Moment = Moment(
+                ((position ?: 0.0).coerceAtLeast(0.0) * 1000).toLong(),
+                ((duration ?: 0.0).coerceAtLeast(0.0) * 1000).toLong(),
+                playing == true,
+            )
+        }
+    }
+
+    // At rest (a preview, [com.orchel.catalog.media.MediaAtRest]): paused with no player, nothing loaded.
+    var status by mutableStateOf(if (atRest) Status.PAUSED else if (player == null) Status.FAILED else Status.LOADING)
         private set
-    var positionMs by mutableLongStateOf(0L)
+    private var mediaPositionMs by mutableLongStateOf(0L)
+    private var mediaDurationMs by mutableLongStateOf(0L)
+
+    /** Whether the media has loaded once: from then its own position, length and state replace the [moment]. */
+    var loaded by mutableStateOf(false)
         private set
-    var durationMs by mutableLongStateOf(0L)
-        private set
+
+    /** The moment shown until the media has loaded. */
+    var moment by mutableStateOf(Moment.NONE)
+        internal set
+
+    /** The position shown: the media's once loaded, else the [moment]'s. */
+    val positionMs: Long get() = if (loaded) mediaPositionMs else moment.positionMs
+
+    /** The length shown: the media's once loaded, else the [moment]'s (0 unknown). */
+    val durationMs: Long get() = if (loaded) mediaDurationMs else moment.durationMs
+
+    /** The state the button's glyph shows: playing while the [moment] says so and nothing has loaded. */
+    val face: Status get() = if (!loaded && moment.playing) Status.PLAYING else status
+
+    /** The state said in words: as [face], but a failure is always said. */
+    val shown: Status get() = if (status == Status.FAILED) Status.FAILED else face
+
+    /**
+     * The button's name: what a press does ([toggle]), from where playback stands, never from the moment
+     * drawn ([face]). A moment drawn playing before anything has loaded, or a player that cannot play,
+     * is not said to pause: a press there plays (or does nothing), so it is "Play".
+     */
+    val action: String get() = when (status) {
+        Status.PLAYING -> G4Strings.PAUSE
+        Status.ENDED -> G4Strings.REPLAY
+        else -> G4Strings.PLAY
+    }
 
     /** Whether the person has started playback once (a video's poster shows until then). */
     var started by mutableStateOf(false)
@@ -147,16 +198,17 @@ internal class Playback(val player: Player?) {
 
     fun seekTo(ms: Long) {
         val p = player ?: return
-        p.seekTo(ms.coerceIn(0L, durationMs.coerceAtLeast(0L)))
+        p.seekTo(ms.coerceIn(0L, mediaDurationMs.coerceAtLeast(0L)))
         refresh()
     }
 
-    fun seekBy(deltaMs: Long) = seekTo(positionMs + deltaMs)
+    fun seekBy(deltaMs: Long) = seekTo(mediaPositionMs + deltaMs)
 
     internal fun refresh() {
         val p = player ?: return
-        positionMs = p.currentPosition.coerceAtLeast(0L)
-        durationMs = p.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0L
+        mediaPositionMs = p.currentPosition.coerceAtLeast(0L)
+        mediaDurationMs = p.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0L
+        if (p.playbackState == Player.STATE_READY || p.playbackState == Player.STATE_ENDED || p.isPlaying) loaded = true
         status = when {
             p.playerError != null -> Status.FAILED
             p.playbackState == Player.STATE_ENDED -> Status.ENDED
@@ -180,8 +232,9 @@ internal class Playback(val player: Player?) {
 
 /** A [Playback] over [player] (null when the source was refused), refreshed by the player's events and twice a second while playing. */
 @Composable
-internal fun rememberPlayback(player: Player?): Playback {
-    val playback = remember(player) { Playback(player) }
+internal fun rememberPlayback(player: Player?, atRest: Boolean = false, moment: Playback.Moment = Playback.Moment.NONE): Playback {
+    val playback = remember(player, atRest) { Playback(player, atRest) }
+    playback.moment = moment
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) = playback.refresh()
@@ -385,11 +438,35 @@ private const val MAX_PENDING = 32
  * An accordion header's semantics, before the pack's own click handling on the same node: a
  * heading, expanded or collapsed as its state, and the expand or collapse action.
  */
-internal fun Modifier.accordionHeader(open: Boolean, toggle: () -> Unit): Modifier = semantics(mergeDescendants = true) {
+internal fun Modifier.accordionHeader(open: Boolean, toggle: () -> Unit, enabled: Boolean = true): Modifier = semantics(mergeDescendants = true) {
     heading()
     stateDescription = if (open) G4Strings.EXPANDED else G4Strings.COLLAPSED
-    if (open) collapse { toggle(); true } else expand { toggle(); true }
+    // census-batch-6 `enabled`: a disabled header is announced so and offers neither action.
+    if (!enabled) disabled()
+    else if (open) collapse { toggle(); true } else expand { toggle(); true }
 }
 
 /** A status announced politely when it changes (a carousel's slide, a player's state), never moving focus. */
 internal fun Modifier.politeStatus(): Modifier = semantics { liveRegion = LiveRegionMode.Polite }
+
+/**
+ * A carousel's dots with `controls: false` (catalog-reach): no previous and next buttons and no
+ * "Slide n of m" line, only [dots] below the viewport; without them the slide is announced by
+ * [CarouselQuietAnnouncement]. Previous and next stay as the pager's accessibility actions ([carouselActions]).
+ */
+@Composable
+internal fun CarouselQuietStatus(dots: @Composable () -> Unit) {
+    androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxWidth(), contentAlignment = androidx.compose.ui.Alignment.Center) { dots() }
+}
+
+/**
+ * catalog-reach `controls: false` with no dots: the slide line is still announced, from a 1 dp node over the
+ * viewport's leading top corner, so it takes no room below the viewport (iOS adds nothing there either).
+ */
+@Composable
+internal fun androidx.compose.foundation.layout.BoxScope.CarouselQuietAnnouncement(current: Int, count: Int) {
+    androidx.compose.foundation.layout.Box(
+        androidx.compose.ui.Modifier.align(androidx.compose.ui.Alignment.TopStart).size(1.dp)
+            .semantics { contentDescription = G4Strings.slide(current, count); liveRegion = LiveRegionMode.Polite },
+    )
+}

@@ -1,5 +1,8 @@
 package com.orchel.catalog.material.g3
 
+import com.orchel.catalog.g3.progressToneDetail
+
+import com.orchel.catalog.g1.ownSize
 import androidx.a2ui.compose.runtime.A2uiComponentProperties
 import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.a2ui.compose.ui.A2uiComponent
@@ -12,6 +15,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.orchel.catalog.style.LookProgressIndicator
+import com.orchel.catalog.style.lookObject
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -23,6 +28,9 @@ import com.orchel.catalog.g3.G3Properties
 import com.orchel.catalog.g3.G3Strings
 import com.orchel.catalog.g3.rememberReducedMotion
 import com.orchel.catalog.recipe
+import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.takeOrElse
 
 /**
  * [com.orchel.catalog.Material3Pack]'s `ProgressIndicator` (parts `track`, `indicator`): Material's
@@ -43,13 +51,18 @@ internal object MaterialProgressIndicator : A2uiComponent {
         val value = properties.bind(G3Properties.progressValue)?.toFloat()?.coerceIn(0f, 1f)
         val circular = properties.get(G3Properties.shape) == "circular"
         val label = properties.get(G3Properties.label)
+        // census-batch-4: a looked indicator draws its look under every drawer set (its `indicator` in place of `tone`).
+        properties.lookObject()?.let { return LookProgressIndicator(value, circular, label, it, modifier) }
         val still = value == null && rememberReducedMotion()
         val recipe = recipe("ProgressIndicator", null, setOf(if (value != null) "determinate" else "indeterminate"))
         val labelStyle = recipe.part("trackLabel")
-        val indicator = recipe.part("indicator").background
+        // catalog-reach `tone`: the indicator in that family's fill (`indicator<Tone>`).
+        val indicator = recipe.part("indicator", progressToneDetail(properties)).background
         val track = recipe.part("track").background
+        // A ring is its own size (the pack's `trackRing`, its label over it): a stretching Column leaves it so (renderer-parity).
         Column(
-            modifier.semantics(mergeDescendants = true) {
+            modifier.ownSize(width = circular, height = circular)
+                .semantics(mergeDescendants = true) {
                 if (value != null) {
                     stateDescription = if (value >= 1f) G3Strings.COMPLETE else G3Strings.percent(value)
                     if (value >= 1f) liveRegion = LiveRegionMode.Polite
@@ -60,7 +73,7 @@ internal object MaterialProgressIndicator : A2uiComponent {
             horizontalAlignment = if (circular) Alignment.CenterHorizontally else Alignment.Start,
             verticalArrangement = Arrangement.spacedBy(labelStyle.gap),
         ) {
-            if (label != null) Text(label, style = labelStyle.type)
+            if (label != null) Text(label, Modifier.background(labelStyle.background.takeOrElse { Color.Transparent }), style = labelStyle.type) // its fill: none in the shipped packs
             val drawn = Modifier.clearAndSetSemantics { }
             when {
                 circular && value != null -> CircularProgressIndicator(progress = { value }, modifier = drawn, color = indicator, trackColor = track)

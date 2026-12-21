@@ -14,7 +14,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import com.orchel.catalog.g4.TableComponent
 import com.orchel.catalog.g4.TableGrid
@@ -58,11 +57,11 @@ internal object OrchelTable : TableComponent() {
                         ),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    val style = if (header) cell.type.copy(fontWeight = FontWeight.SemiBold) else cell.type
+                    // The header's weight is its recipe type's (`header`, emphasized in the shipped packs).
                     BasicText(
                         text,
                         Modifier.fillMaxWidth(),
-                        style = style.copy(
+                        style = cell.type.copy(
                             color = cell.content,
                             textAlign = if (model.columns[columnIndex].numeric) TextAlign.End else TextAlign.Start,
                         ),

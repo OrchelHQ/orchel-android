@@ -62,7 +62,7 @@ internal val MaterialG4 = PackGroup.of(
         // The Canvas plot, and axis labels for bar, line and area.
         "Chart" to setOf("plot", "axes"),
         // Material app bar: container, back, title (heading), subtitle, actions.
-        "TopAppBar" to setOf("container", "navigation", "title", "subtitle", "actions"),
+        "TopAppBar" to setOf("container", "navigation", "leading", "title", "subtitle", "actions"),
         // Material's HorizontalFloatingToolbar and its controls.
         "Toolbar" to setOf("container", "children"),
         // DockedSearchBar with its input field, icon, placeholder and clear button.

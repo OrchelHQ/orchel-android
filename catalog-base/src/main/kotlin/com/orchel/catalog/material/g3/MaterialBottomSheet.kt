@@ -1,6 +1,17 @@
 package com.orchel.catalog.material.g3
 
+import com.orchel.catalog.paddingSources
+import com.orchel.catalog.material.materialTextLook
+import com.orchel.catalog.material.materialPanelLook
+import com.orchel.catalog.ref
+import com.orchel.catalog.with
+import com.orchel.catalog.PartLook
+import com.orchel.catalog.surfaceLook
+import com.orchel.catalog.glyphLook
+import com.orchel.catalog.textLook
+import com.orchel.catalog.reportLooks
 import androidx.a2ui.compose.runtime.A2uiComponentProperties
+import com.orchel.catalog.overlay.overlayPanel
 import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.a2ui.compose.ui.A2uiComponent
 import androidx.compose.foundation.clickable
@@ -73,7 +84,11 @@ internal object MaterialBottomSheet : A2uiComponent {
             val titleStyle = recipe.part("title")
             val content = recipe.part("content")
             Surface(
-                if (dialog) Modifier.sheetDialogFrame(sheet) else Modifier.fillMaxWidth().sheetFrame(sheet),
+                (if (dialog) Modifier.sheetDialogFrame(sheet) else Modifier.fillMaxWidth().sheetFrame(sheet)).overlayPanel().reportLooks {
+                    // The anatomy has no `container`: the sheet is its `content`, on the recipe's `contentSheet` fill.
+                    val pane = recipe.part("contentSheet")
+                    listOf(materialPanelLook("content", pane, if (dialog) MaterialTheme.shapes.extraLarge else BottomSheetDefaults.ExpandedShape, padding = listOf(content.paddingY, content.paddingX, content.paddingY, content.paddingX), paddings = content.paddingSources()))
+                },
                 // As a dialog, Material's dialog shape (extra large); as a sheet, the sheet's expanded shape.
                 shape = if (dialog) MaterialTheme.shapes.extraLarge else BottomSheetDefaults.ExpandedShape,
                 color = recipe.part("contentSheet").background,
@@ -91,11 +106,17 @@ internal object MaterialBottomSheet : A2uiComponent {
                                 .clickable(role = Role.Button) { sheet.dismiss() },
                             contentAlignment = Alignment.Center,
                         ) {
-                            BottomSheetDefaults.DragHandle(Modifier.clearAndSetSemantics { })
+                            // Material's own handle: its pill in onSurfaceVariant, full corners.
+                            BottomSheetDefaults.DragHandle(
+                                // The look before the cleared semantics, which would wipe it.
+                                Modifier.reportLooks {
+                                    listOf(PartLook("handle", fill = MaterialTheme.colorScheme.onSurfaceVariant, radius = com.orchel.catalog.DrawnLooks.MATERIAL_CORNER_FULL, source = mapOf("fill" to "platform.material.onSurfaceVariant", "radius" to "platform.material.cornerFull")))
+                                }.clearAndSetSemantics { },
+                            )
                         }
                     }
                     if (title != null) {
-                        Text(title, Modifier.fillMaxWidth().padding(horizontal = titleStyle.paddingX).semantics { heading() }, style = titleStyle.text)
+                        Text(title, Modifier.fillMaxWidth().reportLooks { listOf(titleStyle.textLook("title")) }.padding(horizontal = titleStyle.paddingX).semantics { heading() }, style = titleStyle.text)
                     }
                     Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = content.paddingX, vertical = content.paddingY)) {
                         G3Child(contentId)

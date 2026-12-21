@@ -1,5 +1,15 @@
 package com.orchel.catalog.orchel.g3
 
+import com.orchel.catalog.style.LookToast
+import com.orchel.catalog.style.lookObject
+import com.orchel.catalog.icons.iconRole
+import com.orchel.catalog.surfaceLook
+import com.orchel.catalog.reportLooks
+import com.orchel.catalog.ref
+import com.orchel.catalog.overlay.overlayPanel
+import com.orchel.catalog.glyphLook
+import com.orchel.catalog.PartStyle
+import com.orchel.catalog.PartLook
 import androidx.a2ui.compose.runtime.A2uiComponentProperties
 import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.a2ui.compose.ui.A2uiComponent
@@ -54,6 +64,8 @@ internal object OrchelToast : A2uiComponent {
 
     @Composable
     override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
+        // census-batch-5: a looked toast draws its look under every drawer set, where and for as long as the platform shows it.
+        properties.lookObject()?.let { return LookToast(properties, it) }
         val text = properties.bind(G3Properties.toastText).orEmpty()
         val title = properties.bind(G3Properties.toastTitle)?.takeIf { it.isNotBlank() }
         val state = rememberDismissible(properties, alwaysWhenAbsent = false)
@@ -90,6 +102,8 @@ internal object OrchelToast : A2uiComponent {
                     .dismissActions { state.dismiss() }
                     .heightIn(min = container.minHeight)
                     .partPanel(container)
+                    .overlayPanel()
+                    .reportLooks { listOf(toastLook(container, recipe.part("containerEnd"))) }
                     .padding(start = container.paddingX, end = recipe.part("containerEnd").paddingX, top = container.paddingTop, bottom = container.paddingBottom),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(container.gap),
@@ -97,21 +111,44 @@ internal object OrchelToast : A2uiComponent {
                 // The tone's glyph is decorative: the toast's name is its text (the contract's semantics).
                 if (tone != null) {
                     val glyph = recipe.part("icon", form, tone.detail)
-                    OrchelIcon(tone.icon, glyph, if (titled) Modifier.align(Alignment.Top) else Modifier)
+                    OrchelIcon(iconRole(tone.icon), glyph, (if (titled) Modifier.align(Alignment.Top) else Modifier).reportLooks { listOf(glyph.glyphLook("icon", iconRole(tone.icon))) })
                 }
                 if (title != null) {
                     Column(Modifier.weight(1f)) {
-                        OrchelText(title, recipe.part("title"))
-                        OrchelText(text, message, Modifier.padding(vertical = message.paddingY))
+                        OrchelText(title, recipe.part("title"), Modifier.textLooks(recipe.part("title"), "title"))
+                        OrchelText(text, message, Modifier.padding(vertical = message.paddingY).textLooks(message, "text"))
                     }
                 } else {
-                    OrchelText(text, message, Modifier.weight(1f).padding(vertical = message.paddingY))
+                    OrchelText(text, message, Modifier.weight(1f).padding(vertical = message.paddingY).textLooks(message, "text"))
                 }
                 if (action != null && actionLabel != null) {
-                    OrchelTextButton(actionLabel, recipe, "action", onClick = { state.dismiss(); scope.dispatchAction(action) }, modifier = overhang)
+                    OrchelTextButton(actionLabel, recipe, "action", onClick = { state.dismiss(); scope.dispatchAction(action) }, modifier = overhang.targetLooks(recipe.part("action"), "action"))
                 }
-                if (duration == "indefinite") OrchelIconButton("close", G3Strings.DISMISS, recipe, "actionDismiss", { state.dismiss() }, overhang)
+                if (duration == "indefinite") OrchelIconButton(iconRole("close"), G3Strings.DISMISS, recipe, "actionDismiss", { state.dismiss() }, overhang)
             }
         }
     }
+}
+
+/**
+ * The bar's look: [container]'s surface and inset, its end inset [end]'s (the buttons keep their own
+ * frames), named `padding.start` and `padding.end` where the two tokens differ.
+ */
+private fun toastLook(container: PartStyle, end: PartStyle): PartLook {
+    val look = container.surfaceLook("container", inset = true)
+    val startRef = container.ref("paddingX")
+    val endRef = end.ref("paddingX")
+    val sources = look.source.toMutableMap()
+    if (endRef != startRef) {
+        sources.remove("padding.x")
+        sources.remove("padding")?.let { sources["padding.y"] = it }
+        startRef?.let { sources["padding.start"] = it }
+        endRef?.let { sources["padding.end"] = it }
+    }
+    return PartLook(
+        part = look.part, fill = look.fill, ink = look.ink, borderWidth = look.borderWidth, borderColor = look.borderColor,
+        radius = look.radius, shadow = look.shadow, opacity = look.opacity,
+        padding = listOf(container.paddingTop, end.paddingX, container.paddingBottom, container.paddingX),
+        gap = look.gap, source = sources,
+    )
 }

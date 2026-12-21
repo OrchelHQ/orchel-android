@@ -98,15 +98,30 @@ data class BundleRef(val profile: String, val version: Int) {
 data class ClientAdvertisement(
     val envelopes: List<String>,
     val protocols: List<String>,
-    val catalogs: List<String>,
+    /**
+     * The identity of the catalog compiled into the build, the base's or the app's own
+     * (native-components): metadata for people, echoed by the session contract as `catalogId`, and
+     * never a fit rule.
+     */
+    val catalog: String,
+    /**
+     * Every component compiled into the build, base and the app's own, to its contract digest
+     * (native-components, D5): generated at build time ([com.orchel.core.profile.BaseComponentDigests]
+     * and the app's `AppCatalog.componentDigests`), never computed here. A screen of a release is
+     * drawable when every component it needs is advertised at the digest the release requires.
+     */
+    val components: Map<String, String>,
     val themes: List<String>,
     /** Action event names the host handles; a template needing any other is never served. */
     val actions: List<String>,
     /** The effect classes this build honours; an app's declared action runs only under one of them. */
     val effects: List<String>,
     val sdk: SdkInfo,
-    /** The bundle the device has active, if any. Informational: the contract names the Registry's current one. */
-    val bundle: BundleRef? = null,
+    /**
+     * The release the device has active, left out when it holds none (bundle-parts-device). The surface
+     * server composes from it, not from the version the contract names, until the device reports the new one.
+     */
+    val activeBundle: BundleRef? = null,
     /**
      * The device's locale, one BCP 47 tag (screen-selectors): the surface server matches a screen's
      * locale alternates against it, exactly or by language. Absent, no locale alternate matches.
@@ -146,6 +161,14 @@ data class SessionContract(
      * [ENVIRONMENTS] is kept but never sent, as if absent.
      */
     val environment: String? = null,
+    /**
+     * The routes that are off for this session (screen-availability), sorted: the server's answer to
+     * every availability rule of the version it composes from. Sent, possibly empty, only to a build
+     * that advertises `availability`; absent when the server could not judge, and the device then keeps
+     * the answer it had ([com.orchel.core.flow.Availability]). A route named here whose signed flow
+     * entry carries no rule is ignored.
+     */
+    val off: List<String>? = null,
 ) {
     /** [environment] when it is one the device sends; null otherwise. */
     val knownEnvironment: String? get() = environment?.takeIf { it in ENVIRONMENTS }
@@ -161,7 +184,15 @@ data class SessionContract(
  * with the finding code (FR-K-17). Nothing else.
  */
 @Serializable
-data class DeviceFindingReport(val loadId: String? = null, val code: String, val bundle: BundleRef? = null)
+data class DeviceFindingReport(
+    val loadId: String? = null,
+    val code: String,
+    val bundle: BundleRef? = null,
+    /** With `SCREEN_UPDATE_REQUIRED` only (native-components): the template id this build cannot draw. */
+    val screen: String? = null,
+    /** With `SCREEN_UPDATE_REQUIRED` only: the components it lacks or holds at another digest, sorted. Names, never content. */
+    val components: List<String>? = null,
+)
 
 // -- hot bundles (bundle.schema.json, template.schema.json) -----------------------------------------
 
@@ -189,6 +220,12 @@ data class BundleDocument(
      * named by `requires.theme` (style-packs, decision 6). Still read, never beside [packs].
      */
     val pack: BundlePack? = null,
+    /**
+     * The icons the release uses (bundle-icons; FR-S-36): the project's set, its roles and every icon
+     * the templates name, drawn as data, one member for both platforms. Required by the whole-bundle
+     * rules (rule ICON); nothing compiled draws in its place.
+     */
+    val icons: com.orchel.core.icons.BundleIcons? = null,
 ) {
     /**
      * The pack a device of [platform] draws with: its own `packs` entry, or on Android an older
@@ -287,6 +324,14 @@ data class FlowRoute(
     val emptyPane: FlowPaneScreen? = null,
     /** A route of the same flow composed into a pane at the end edge when this one opens at expanded width (canonical-layouts). */
     val supporting: String? = null,
+    /**
+     * The form of the availability rule of the route's screen (screen-availability): `"onWhen"`, a
+     * screen not yet released, off until the server says otherwise, or `"offWhen"`, a live screen the
+     * server may turn off. Only the form: the rule's condition never reaches a device. Only a route
+     * that carries it can be off ([com.orchel.core.flow.Availability]); never the root or the
+     * signed-out route. Absent keeps the document's bytes.
+     */
+    val availability: String? = null,
 ) {
     companion object {
         /** The one value of [pane]. */
@@ -328,7 +373,12 @@ data class FlowBack(val event: String)
 /** What a device must have advertised for the bundle to be activated. */
 @Serializable
 data class BundleRequires(
-    val catalog: String,
+    /**
+     * Every component any template of the release names, to its contract digest (native-components,
+     * D5), in place of one whole-catalog id: a build fits the release by the other requirements and
+     * draws each screen whose needed components it advertises at these digests ([com.orchel.core.bundle.ReleaseFit]).
+     */
+    val components: Map<String, String>,
     val envelope: String,
     val protocol: String,
     /** The theme a bundle with no pack draws with, or an older bundle's one pack's id; absent beside `packs` (project-style). */

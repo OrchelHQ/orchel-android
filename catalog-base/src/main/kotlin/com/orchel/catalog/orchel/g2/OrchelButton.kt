@@ -1,5 +1,11 @@
 package com.orchel.catalog.orchel.g2
 
+import com.orchel.catalog.icons.iconRole
+import com.orchel.catalog.g2.ControlColors
+import com.orchel.catalog.g2.shrinkingSides
+import com.orchel.catalog.g2.tonedColors
+
+import com.orchel.catalog.g1.ownSize
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
@@ -39,6 +45,11 @@ import com.orchel.catalog.orchel.packShadow
 import com.orchel.catalog.orchel.touchTarget
 import com.orchel.catalog.partSurface
 import com.orchel.catalog.recipe
+import com.orchel.catalog.glyphLook
+import com.orchel.catalog.ref
+import com.orchel.catalog.reportLooks
+import com.orchel.catalog.surfaceLook
+import com.orchel.catalog.textLook
 import com.orchel.catalog.unstyled.UnstyledButton
 import com.orchel.catalog.unstyled.focusRing
 
@@ -65,9 +76,12 @@ internal object OrchelButton : ButtonComponent() {
         val groupRecipe = recipe("ButtonGroup")
         val segment = group?.let { groupRecipe.part("buttonsConnected", model.size.detail) }
         val chosen = if (segment != null && selected) groupRecipe.part("selection") else null
-        val container = chosen ?: segment ?: recipe.part("container", *details)
-        val icon = chosen ?: segment ?: recipe.part("icon", *details)
-        val label = chosen ?: segment ?: recipe.part("label", *details)
+        // catalog-reach fix 1: on a toned surface a weak, outline or elevated button takes the tone's control colours,
+        // and a filled brand button on the brand tone draws inverted.
+        val toned = if (segment == null) model.tonedColors() else null
+        val container = chosen ?: segment ?: recipe.part("container", *details).toned(toned, fill = true)
+        val icon = chosen ?: segment ?: recipe.part("icon", *details).toned(toned)
+        val label = chosen ?: segment ?: recipe.part("label", *details).toned(toned)
         val focused = recipe.with("focused").part("container", *details)
         val shape: Shape = container.shape
         val link = segment == null && model.style == ButtonStyle.LINK && !model.variant.iconOnly
@@ -75,11 +89,16 @@ internal object OrchelButton : ButtonComponent() {
         val width = if (model.extended) Dp.Unspecified else container.width
         val interactions = remember { MutableInteractionSource() }
         // A pressed state that names its own fill draws that colour (brief 4.2), not a layer over the resting one.
-        val surface = chosen ?: segment ?: recipe.live(interactions).part("container", *details)
-        // A link is its label alone: no side padding round it or its label (the design brief, section 6).
-        val sides = if (link) PaddingValues() else PaddingValues(horizontal = container.paddingX)
+        val surface = chosen ?: segment ?: recipe.live(interactions).part("container", *details).toned(toned, fill = true)
+        // A link is its label alone: no side padding round it or its label (the design brief, section 6). Its sides
+        // shrink to `sys.space.100` before its one-line label ends in an ellipsis (catalog-reach fix 2), so they are
+        // the content's ([shrinkingSides]), not the button's.
+        val sides = PaddingValues()
+        val sideX = if (link) 0.dp else container.paddingX // layout: a link has no sides
         // The visual height is the recipe's; `paddingY` is the inset kept once the label outgrows it (large text).
         val visual = if (segment != null) segment.height else container.height.takeOrElse { container.minHeight }
+        // The touch target is the container's `minHeight` where the pack gives one (`sys.size.target`), the pack's target otherwise.
+        val target = container.minHeight.takeOrElse { LocalOrchelTokens.current.interactiveSize }
         UnstyledButton(
             onClick = model.onClick,
             enabled = model.enabled,
@@ -91,9 +110,12 @@ internal object OrchelButton : ButtonComponent() {
                     if (model.busy) stateDescription = ButtonModel.BUSY
                 }
                 .then(modifier)
+                // A width or height of its own (a fab's or icon button's square, the size's height) stays its own in a
+                // stretching Row or Column; a button with no width of its own fills a stretched Column (renderer-parity).
+                .ownSize(width = segment == null && !link && width.isSpecified, height = segment != null || container.height.isSpecified)
                 // A control drawn smaller than the touch target (a 36 dp icon button) still takes and announces
                 // the target's bounds, its visual centred in them, as Material's do (brief 3.2).
-                .then(if (segment != null) Modifier else Modifier.touchTarget(LocalOrchelTokens.current.interactiveSize))
+                .then(if (segment != null) Modifier else Modifier.touchTarget(target))
                 .focusRing(interactions, width = focused.focusRingWidth, color = focused.focusRing, shape = shape, offset = focused.focusRingWidth)
                 // The visual height is the recipe's `height` for the size (36 / 44 / 56); its 48 dp target is the
                 // touch bounds Compose extends a smaller clickable to (`minHeight` is that target).
@@ -112,7 +134,15 @@ internal object OrchelButton : ButtonComponent() {
                 )
                 .alpha(container.alpha)
                 .packShadow(container.elevation, shape)
-                .partSurface(surface, shape),
+                .partSurface(surface, shape)
+                .reportLooks {
+                    val glyph = if (model.glyphOnly) (model.icon ?: iconRole("add")) else if (model.extended) (model.icon ?: iconRole("add")) else model.icon
+                    listOfNotNull(
+                        surface.surfaceLook("container", inset = !link),
+                        if (glyph != null) icon.glyphLook("icon", glyph) else null,
+                        if (!model.glyphOnly) label.textLook("label", ink = label.content.takeOrElse { icon.content }, inkSource = label.ref("content") ?: icon.ref("content"), font = segment?.type ?: label.type, fontSource = (segment ?: label).ref("type")) else null,
+                    )
+                },
             indication = recipe.indication("container", *details),
             interactionSource = interactions,
         ) {
@@ -124,14 +154,17 @@ internal object OrchelButton : ButtonComponent() {
                     OrchelBusyRing(progress.content.takeOrElse { content }, progress.iconSize.takeOrElse { icon.iconSize })
                 }) {
                 if (model.glyphOnly) {
-                    Glyph(model.icon ?: "add", icon.content, size = icon.iconSize, filled = selected)
+                    Glyph(model.icon ?: iconRole("add"), icon.content, size = icon.iconSize, filled = selected)
                 } else {
-                    Row(Modifier.insetWhenTaller(visual, container.paddingY), horizontalArrangement = Arrangement.spacedBy(container.gap), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.shrinkingSides(sideX, sideX, LocalOrchelTokens.current.space.space100.coerceAtMost(sideX)).insetWhenTaller(visual, container.paddingY), horizontalArrangement = Arrangement.spacedBy(container.gap), verticalAlignment = Alignment.CenterVertically) {
                         // catalog-range `iconPosition`: the icon before the label, or after it; an extended fab's icon leads.
-                        val glyph = if (model.extended) (model.icon ?: "add") else model.icon
+                        val glyph = if (model.extended) (model.icon ?: iconRole("add")) else model.icon
                         if (!model.iconTrailing) Glyph(glyph, icon.content, size = icon.iconSize, filled = selected)
-                        val labelSides = if (link || segment != null) Modifier else Modifier.padding(horizontal = label.paddingX.takeOrElse { Dp.Hairline })
-                        ChildContent(model.label, labelSides, label = segment?.type ?: label.type)
+                        // The label's own sides give way too, to nothing, once the button's have shrunk and before a letter is cut
+                        // (reach-fit): the button's least side still keeps the label off its edge.
+                        val labelX = label.paddingX.takeOrElse { Dp.Hairline }
+                        val labelSides = if (link || segment != null) Modifier else Modifier.shrinkingSides(labelX, labelX, 0.dp) // layout: the label's own sides give way entirely before a letter is cut
+                        ChildContent(model.label, labelSides.weight(1f, fill = false), label = segment?.type ?: label.type, oneLine = segment == null)
                         if (model.iconTrailing) Glyph(glyph, icon.content, size = icon.iconSize, filled = selected)
                     }
                 }
@@ -154,3 +187,12 @@ internal fun Modifier.insetWhenTaller(height: Dp, inset: Dp): Modifier = layout 
     val drawn = (placeable.height + extra).coerceIn(constraints.minHeight, constraints.maxHeight)
     layout(placeable.width, drawn) { placeable.place(0, (drawn - placeable.height) / 2) }
 }
+
+/** This part in [given] where a toned surface gives them (catalog-reach fix 1): its fill when [fill], its content, and an edge it draws. */
+private fun com.orchel.catalog.PartStyle.toned(given: ControlColors?, fill: Boolean = false): com.orchel.catalog.PartStyle =
+    if (given == null) this else recoloured(
+        background = if (fill) given.fill else null,
+        content = given.content,
+        border = if (fill && hasBorder) given.content else null,
+        tone = given.tone,
+    )

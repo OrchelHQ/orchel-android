@@ -1,5 +1,7 @@
 package com.orchel.catalog.material.g2
 
+import com.orchel.catalog.icons.iconRole
+import androidx.compose.ui.graphics.takeOrElse
 import com.orchel.catalog.material.g3.menuIconSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Column
@@ -46,6 +48,9 @@ import com.orchel.catalog.overlay.Overlay
 import com.orchel.catalog.overlay.OverlayKind
 import com.orchel.catalog.overlay.overlayTrigger
 import com.orchel.catalog.recipe
+import androidx.compose.material3.LocalRippleConfiguration
+import androidx.compose.material3.RippleConfiguration
+import androidx.compose.ui.unit.takeOrElse
 
 /**
  * [com.orchel.catalog.Material3Pack]'s `SplitButton` (parts `container`, `primary`, `label`, `icon`,
@@ -64,6 +69,12 @@ internal object MaterialSplitButton : SplitButtonComponent() {
     @Composable
     override fun Draw(model: SplitButtonModel, modifier: Modifier) {
         val recipe = recipe("SplitButton", null, setOf(if (model.open) "expanded" else "collapsed"))
+        // census-batch-6: a looked SplitButton draws its two parts by its look under every drawer set; the menu stays the pack's.
+        model.look?.let {
+            com.orchel.catalog.style.LookSplitButton(model, it, modifier)
+            Menu(model, recipe)
+            return
+        }
         val details = model.details
         val primary = recipe.part("primary", *details)
         val trailing = recipe.part("trailing", *details)
@@ -71,15 +82,21 @@ internal object MaterialSplitButton : SplitButtonComponent() {
         // Disabled is the state's own fill and content, whatever the style (a style's detail would otherwise win over it).
         val offPrimary = disabled.part("primary")
         val offTrailing = disabled.part("trailing")
-        // Material 3 Expressive's split button heights for the button sizes: extra small, small and medium.
-        val height = when (model.size) {
-            ControlSize.SMALL -> SplitButtonDefaults.ExtraSmallContainerHeight
-            ControlSize.MEDIUM -> SplitButtonDefaults.SmallContainerHeight
-            ControlSize.LARGE -> SplitButtonDefaults.MediumContainerHeight
+        // The size's height from the recipe (renderer-parity, an honoured pair); Material 3 Expressive's split button
+        // heights for the button sizes (extra small, small and medium) where the pack gives none.
+        val height = primary.height.takeOrElse {
+            when (model.size) {
+                ControlSize.SMALL -> SplitButtonDefaults.ExtraSmallContainerHeight
+                ControlSize.MEDIUM -> SplitButtonDefaults.SmallContainerHeight
+                ControlSize.LARGE -> SplitButtonDefaults.MediumContainerHeight
+            }
         }
+        val trailingHeight = trailing.height.takeOrElse { height }
         val elevated = model.style == SplitStyle.ELEVATED
         SplitButtonLayout(
             leadingButton = {
+                // Each part's pressed layer in its recipe `overlay`: Material's ripple in that colour.
+                CompositionLocalProvider(LocalRippleConfiguration provides RippleConfiguration(color = primary.overlay)) {
                 SplitButtonDefaults.LeadingButton(
                     onClick = model.onPrimary,
                     modifier = Modifier.heightIn(min = height),
@@ -97,15 +114,18 @@ internal object MaterialSplitButton : SplitButtonComponent() {
                                 Spacer(Modifier.width(ButtonDefaults.iconSpacingFor(height)))
                             }
                         }
-                        ChildContent(model.label, label = ButtonDefaults.textStyleFor(height))
+                        // The recipe's label type over Material's for the height.
+                        ChildContent(model.label, label = ButtonDefaults.textStyleFor(height).merge(primary.type))
                     }
+                }
                 }
             },
             trailingButton = {
                 val shapes = if (model.open) recipe.part("trailing", *details).shape.let { SplitButtonShapes(it, it, it) } else SplitButtonDefaults.trailingButtonShapesFor(height)
+                CompositionLocalProvider(LocalRippleConfiguration provides RippleConfiguration(color = trailing.overlay)) {
                 SplitButtonDefaults.TrailingButton(
                     onClick = model.toggle,
-                    modifier = Modifier.heightIn(min = height).overlayTrigger(model.trigger).semantics { model.trailingSemantics(this) },
+                    modifier = Modifier.heightIn(min = trailingHeight).overlayTrigger(model.trigger).semantics { model.trailingSemantics(this) },
                     enabled = model.enabled,
                     shapes = shapes,
                     colors = ButtonDefaults.buttonColors(containerColor = trailing.background, contentColor = trailing.content, disabledContainerColor = offTrailing.background, disabledContentColor = offTrailing.content),
@@ -114,7 +134,8 @@ internal object MaterialSplitButton : SplitButtonComponent() {
                     contentPadding = SplitButtonDefaults.trailingButtonContentPaddingFor(height),
                 ) {
                     val size = SplitButtonDefaults.trailingButtonIconSizeFor(height)
-                    catalogIcon(if (model.open) "expandLess" else "expandMore", size)?.let { Icon(it, contentDescription = null, modifier = Modifier.size(size)) }
+                    catalogIcon(iconRole(if (model.open) "expandLess" else "expandMore"), size)?.let { Icon(it, contentDescription = null, modifier = Modifier.size(size)) }
+                }
                 }
             },
             modifier = modifier,
@@ -135,7 +156,7 @@ internal object MaterialSplitButton : SplitButtonComponent() {
             Surface(
                 Modifier.padding(vertical = recipe("Menu").part("containerOuter").paddingY),
                 shape = menu.shape,
-                color = menu.background,
+                color = menu.background.takeOrElse { MenuDefaults.containerColor }, // Material's own where the pack leaves it (renderer-parity)
                 shadowElevation = menu.elevationLevel,
             ) {
                 Column(
@@ -179,7 +200,7 @@ internal object MaterialSplitButton : SplitButtonComponent() {
             },
             leadingIcon = item.icon?.let { name -> { catalogIcon(name)?.let { Icon(it, contentDescription = null, Modifier.size(glyph)) } } },
             // A check place only when the item has `selected`; the mark shows while it is on.
-            trailingIcon = item.selected?.let { on -> { catalogIcon("check")?.let { Icon(it, contentDescription = null, modifier = Modifier.size(glyph).alpha(if (on) 1f else 0f)) } } },
+            trailingIcon = item.selected?.let { on -> { catalogIcon(iconRole("check"))?.let { Icon(it, contentDescription = null, modifier = Modifier.size(glyph).alpha(if (on) 1f else 0f)) } } },
             colors = colors,
         )
     }

@@ -1,5 +1,8 @@
 package com.orchel.catalog.material.g3
 
+import com.orchel.catalog.style.LookBanner
+import com.orchel.catalog.style.lookObject
+import com.orchel.catalog.icons.iconRole
 import androidx.a2ui.compose.runtime.A2uiComponentProperties
 import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.a2ui.compose.ui.A2uiComponent
@@ -49,6 +52,8 @@ internal object MaterialBanner : A2uiComponent {
 
     @Composable
     override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
+        // census-batch-5: a looked banner draws its look under every drawer set.
+        properties.lookObject()?.let { return LookBanner(properties, it, modifier) }
         val state = rememberDismissible(properties, alwaysWhenAbsent = true)
         if (!state.shown) return
         val tone = Tone.of(properties.get(G3Properties.tone))
@@ -80,10 +85,10 @@ internal object MaterialBanner : A2uiComponent {
                         // A halo (core-components) where the pack gives one: material3's is empty, so the glyph stands alone.
                         if (halo.width.isSpecified) {
                             Box(Modifier.size(halo.width, halo.height.takeOrElse { halo.width }).clip(halo.shape).background(halo.background), contentAlignment = Alignment.Center) {
-                                CatalogIcon(tone.icon, tone.spoken, Modifier.size(icon.iconSize), tint = icon.content, filled = true)
+                                CatalogIcon(iconRole(tone.icon), tone.spoken, Modifier.size(icon.iconSize), tint = icon.content, filled = true)
                             }
                         } else {
-                            CatalogIcon(tone.icon, tone.spoken, Modifier.size(icon.iconSize), tint = icon.content, filled = true)
+                            CatalogIcon(iconRole(tone.icon), tone.spoken, Modifier.size(icon.iconSize), tint = icon.content, filled = true)
                         }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(textStyle.gap)) {
                             if (title != null) Text(title, style = titleStyle.text)
@@ -98,7 +103,7 @@ internal object MaterialBanner : A2uiComponent {
                         ) { Text(actionLabel) }
                     }
                 }
-                if (state.dismissible) CatalogIconButton("close", G3Strings.DISMISS, { state.dismiss() }, tint = recipe.part("dismiss").content)
+                if (state.dismissible) CatalogIconButton(iconRole("close"), G3Strings.DISMISS, { state.dismiss() }, tint = recipe.part("dismiss").content)
             }
         }
     }

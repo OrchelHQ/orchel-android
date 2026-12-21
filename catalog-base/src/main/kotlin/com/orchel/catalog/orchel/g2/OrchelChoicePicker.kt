@@ -1,5 +1,6 @@
 package com.orchel.catalog.orchel.g2
 
+import com.orchel.catalog.icons.iconRole
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -56,6 +57,7 @@ import com.orchel.catalog.g2.ErrorLine
 import com.orchel.catalog.g2.ChoiceOption
 import com.orchel.catalog.g2.ChoicePickerComponent
 import com.orchel.catalog.g2.ChoicePickerModel
+import com.orchel.catalog.g2.pickerGroup
 import com.orchel.catalog.g2.ChoiceStyle
 import com.orchel.catalog.g2.choiceCollection
 import com.orchel.catalog.g2.choiceItem
@@ -63,6 +65,7 @@ import com.orchel.catalog.overlay.Overlay
 import com.orchel.catalog.overlay.OverlayKind
 import com.orchel.catalog.overlay.overlayTrigger
 import com.orchel.catalog.overlay.rememberOverlayTrigger
+import com.orchel.catalog.orchel.partHeight
 import com.orchel.catalog.partSurface
 import com.orchel.catalog.recipe
 import com.orchel.catalog.unstyled.TextInput
@@ -100,7 +103,7 @@ internal object OrchelChoicePicker : ChoicePickerComponent() {
         val filter = rememberTextFieldState()
         // Disabled, the whole picker at the pack's disabled opacity (its recipe names no disabled colours) and inert.
         val dim = if (model.enabled) 1f else LocalOrchelTokens.current.opacity.disabled
-        Column(modifier, verticalArrangement = Arrangement.spacedBy(recipe.part("options").gap)) {
+        Column(modifier.pickerGroup(model), verticalArrangement = Arrangement.spacedBy(recipe.part("options").gap)) {
             if (model.style == ChoiceStyle.DROPDOWN) {
                 Box(Modifier.alpha(dim)) { Dropdown(model, filter) }
                 model.error?.let { ErrorLine(it, recipe.part("error").text) }
@@ -180,7 +183,7 @@ internal object OrchelChoicePicker : ChoicePickerComponent() {
                     contentAlignment = Alignment.Center,
                 ) {
                     if (selected) {
-                        if (role == Role.Checkbox) Glyph("check", control.content, size = control.iconSize)
+                        if (role == Role.Checkbox) Glyph(iconRole("check"), control.content, size = control.iconSize)
                         else Box(Modifier.size(control.iconSize).background(control.content, control.shape))
                     }
                 }
@@ -294,7 +297,7 @@ internal object OrchelChoicePicker : ChoicePickerComponent() {
                 .fillMaxWidth()
                 .overlayTrigger(trigger)
                 .focusRing(interactions, width = focused.focusRingWidth, color = focused.focusRing, shape = field.shape, offset = focused.focusRingWidth)
-                .heightIn(min = field.minHeight)
+                .partHeight(field)
                 .partSurface(field)
                 .clickable(interactionSource = interactions, indication = recipe.indication("optionsDropdownField"), enabled = model.enabled, role = Role.DropdownList) { expanded = !expanded }
                 .semantics(mergeDescendants = true) {
@@ -307,7 +310,7 @@ internal object OrchelChoicePicker : ChoicePickerComponent() {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Label(summary, field.type, field.content, Modifier.weight(1f).clearAndSetSemantics {})
-            Glyph(if (expanded) "arrowDropUp" else "arrowDropDown", arrow.content, size = arrow.iconSize)
+            Glyph(iconRole(if (expanded) "arrowDropUp" else "arrowDropDown"), arrow.content, size = arrow.iconSize)
         }
         }
         Overlay(open = expanded, onDismiss = { expanded = false }, kind = OverlayKind.ANCHORED, title = name, trigger = trigger) {
@@ -344,7 +347,7 @@ internal object OrchelChoicePicker : ChoicePickerComponent() {
                             horizontalArrangement = Arrangement.spacedBy(item.gap),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Box(Modifier.size(icon.iconSize)) { Glyph(if (selected) "check" else option.icon, icon.content, size = icon.iconSize) }
+                            Box(Modifier.size(icon.iconSize)) { Glyph(if (selected) iconRole("check") else option.icon, icon.content, size = icon.iconSize) }
                             Label(option.label, item.type, item.content)
                         }
                     }
@@ -375,13 +378,13 @@ internal object OrchelChoicePicker : ChoicePickerComponent() {
                 Modifier
                     .fillMaxWidth()
                     .focusRing(interactions, width = focused.focusRingWidth, color = focused.focusRing, shape = filter.shape, offset = focused.focusRingWidth)
-                    .heightIn(min = filter.minHeight)
+                    .partHeight(filter)
                     .border(filter.borderWidth, filter.border, filter.shape)
                     .padding(horizontal = filter.paddingX, vertical = filter.paddingY),
                 horizontalArrangement = Arrangement.spacedBy(filter.gap),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Glyph("search", icon.content, size = icon.iconSize)
+                Glyph(iconRole("search"), icon.content, size = icon.iconSize)
                 Column(Modifier.weight(1f)) {
                     Label(listOfNotNull("Filter", model.label).joinToString(" "), filterLabel.type, filterLabel.content)
                     TextInput(Modifier.fillMaxWidth())

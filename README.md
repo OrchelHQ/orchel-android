@@ -75,5 +75,5 @@ not part of this repository.
 ## Licence
 
 Apache License 2.0; see `LICENSE` and `NOTICE`. The bundled fonts are under the SIL Open Font
-License 1.1 and the Lucide icons under the ISC licence, each kept beside its files; code adapted
+License 1.1, kept beside its files (no icons are bundled: they arrive in an app's release); code adapted
 from Compose Unstyled keeps its MIT header (`catalog-base/THIRD_PARTY*.md`).

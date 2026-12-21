@@ -12,11 +12,14 @@ import com.orchel.core.action.ActionView
 import com.orchel.core.action.Approval
 import com.orchel.core.action.SheetWords
 import com.orchel.core.bundle.BundleManager
-import com.orchel.core.bundle.BundleSeed
+import com.orchel.core.bundle.BundleBaseline
 import com.orchel.core.bundle.BundleStore
+import com.orchel.core.platform.OrchelStorage
 import com.orchel.core.bundle.BundleTrust
+import com.orchel.core.bundle.ReleaseFit
 import com.orchel.core.diagnostics.AppEvent
 import com.orchel.core.diagnostics.DiagnosticsSink
+import com.orchel.core.icons.ReleaseIcons
 import com.orchel.core.pack.ResolvedPack
 import com.orchel.core.platform.PlatformFile
 import com.orchel.core.shell.AccountView
@@ -62,6 +65,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.SerializationException
@@ -111,6 +117,13 @@ interface ShellSink {
      * pack for this platform; never a pack that does not serve iOS.
      */
     fun activate(packId: String, packJson: String)
+
+    /**
+     * [icons] (the active release's icons, sdk-icons-from-data) draw from the next surface presented,
+     * and the shell's chrome draws with them; null with no release, and then no icon draws. Unlike
+     * [SurfaceSink.icons], required: Swift sees no Kotlin default method.
+     */
+    fun icons(icons: ReleaseIcons?)
 }
 
 /**
@@ -218,7 +231,21 @@ object ShellTrust {
     }
 }
 
-/** The root's status and session, flattened. [status] is `SESSION_REQUIRED`, `LOADING`, `READY`, `FAILURE`, `UNSUPPORTED` or `FALLBACK`; [code] the failure's. */
+/**
+ * The root's status and session, flattened. [status] is `SESSION_REQUIRED`, `LOADING`, `READY`, `FAILURE`,
+ * `UNSUPPORTED`, `FALLBACK` or `UNAVAILABLE` (screen-availability: the root's route is off; the shell
+ * draws its "not available right now" state and asks no load); [code] the failure's. An `UNAVAILABLE`
+ * whose [code] is `update-required` (native-components, D5) is a root screen naming components this build
+ * lacks: the shell draws "Update the app to use this" with the App Store link; the core has already
+ * reported `SCREEN_UPDATE_REQUIRED`, so the shell does not again.
+ */
+/**
+ * A picture the active release carries (release-pictures): its [type] (`image/png`, `image/jpeg` or
+ * `image/webp`), its [scale] in pixels per point, and the whole picture's [sha256], which keys a cache
+ * and asks for its bytes ([ShellBridge.pictureBytes]).
+ */
+class ShellPictureView(val type: String, val scale: Int, val sha256: String)
+
 class ShellStateView(
     val status: String,
     val code: String?,
@@ -230,7 +257,13 @@ class ShellStateView(
     val depth: Int,
 )
 
-/** One stack entry, flattened. [status] is `ROOT` for the root (its status is the shell's), else `LOADING`, `READY`, `FAILURE` or `UNSUPPORTED`. */
+/**
+ * One stack entry, flattened. [status] is `ROOT` for the root (its status is the shell's), else `LOADING`,
+ * `READY`, `FAILURE`, `UNSUPPORTED` or `UNAVAILABLE` (screen-availability: the entry's route is off; the
+ * shell draws its "not available right now" state with back, and no load is asked). An `UNAVAILABLE` whose
+ * [code] is `update-required` (native-components, D5) is a screen naming components this build lacks:
+ * "Update the app to use this" with the App Store link and back, no load, already reported by the core.
+ */
 class ShellEntryView(
     val id: String,
     val route: String,
@@ -307,11 +340,17 @@ class ShellBridge internal constructor(
     http: ShellHttp,
     sink: ShellSink,
     saved: ShellSavedState,
-    /** The folder the verified bundle is kept in, excluded from backup (`OrchelStorage.directory`). */
-    bundleDirectory: String,
-    /** The host's seed bundle and its signature, shipped in the app; null for none. */
-    seedBundle: NSData?,
-    seedSignature: NSData?,
+    /**
+     * Where releases are kept: null for the SDK's own folder, `Application Support/Orchel/bundles/`,
+     * excluded from backup ([OrchelStorage.bundles]); a test gives a temporary one. A host passes null.
+     */
+    bundleDirectory: String?,
+    /**
+     * The release the app carries, read in place: null for the app bundle's `orchel/baseline/`
+     * (`index.json`, `index.sig`, `parts/<sha256>`), as the "Orchel seed and pins" build phase copies it;
+     * a test gives its own folder. A host passes null.
+     */
+    baselineDirectory: String?,
     /** The pack drawn before a bundle with one is active. */
     fallbackPack: ResolvedPack,
     scenario: String?,
@@ -343,9 +382,8 @@ class ShellBridge internal constructor(
         http: ShellHttp,
         sink: ShellSink,
         saved: ShellSavedState,
-        bundleDirectory: String,
-        seedBundle: NSData?,
-        seedSignature: NSData?,
+        bundleDirectory: String?,
+        baselineDirectory: String?,
         fallbackPack: ResolvedPack,
         scenario: String?,
         locale: String?,
@@ -356,7 +394,7 @@ class ShellBridge internal constructor(
         clock: ShellClock?,
         plugins: List<ShellPlugin>,
     ) : this(
-        origin, registry, http, sink, saved, bundleDirectory, seedBundle, seedSignature, fallbackPack, scenario, locale, diagnostics, onThemeChanged,
+        origin, registry, http, sink, saved, bundleDirectory, baselineDirectory, fallbackPack, scenario, locale, diagnostics, onThemeChanged,
         accounts, Dispatchers.Main.immediate, Dispatchers.Default, signingPins, clock, plugins,
     )
 
@@ -366,9 +404,8 @@ class ShellBridge internal constructor(
         http: ShellHttp,
         sink: ShellSink,
         saved: ShellSavedState,
-        bundleDirectory: String,
-        seedBundle: NSData?,
-        seedSignature: NSData?,
+        bundleDirectory: String?,
+        baselineDirectory: String?,
         fallbackPack: ResolvedPack,
         scenario: String?,
         locale: String?,
@@ -378,7 +415,7 @@ class ShellBridge internal constructor(
         signingPins: String?,
         clock: ShellClock?,
     ) : this(
-        origin, registry, http, sink, saved, bundleDirectory, seedBundle, seedSignature, fallbackPack, scenario, locale, diagnostics, onThemeChanged,
+        origin, registry, http, sink, saved, bundleDirectory, baselineDirectory, fallbackPack, scenario, locale, diagnostics, onThemeChanged,
         accounts, Dispatchers.Main.immediate, Dispatchers.Default, signingPins, clock,
     )
 
@@ -412,11 +449,26 @@ class ShellBridge internal constructor(
     }
     private val transport = HttpFixtureTransport(origin, registry, exchange, events, { locale }, accountSession, checkIns = scope, egress = egress)
     private val bundles = BundleManager(
-        transport, BundleStore(PlatformFile(bundleDirectory)), transport, events,
+        transport, BundleStore(bundleDirectory?.let(::PlatformFile) ?: OrchelStorage.bundles()), transport, events,
         dispatcher = bundleWork,
         trust = signingPins?.let(BundleTrust::fromPins) ?: BundleTrust.development(),
-        seed = if (seedBundle != null && seedSignature != null) BundleSeed(seedBundle.copied(), seedSignature.copied()) else null,
+        baseline = BundleBaseline.folder(PlatformFile(baselineDirectory ?: OrchelStorage.baseline())),
     )
+
+    /**
+     * The picture `orchel-asset://[name]` the active release carries (release-pictures), from its index
+     * alone, or null when it carries none by that name (the component then draws its placeholder).
+     */
+    fun picture(name: String): ShellPictureView? =
+        bundles.activePicture(name)?.let { ShellPictureView(type = it.type, scale = it.scale, sha256 = it.sha256) }
+
+    /**
+     * The bytes of the active release's picture [name] whose whole hash is [sha256] ([picture]): read
+     * from the store or the baseline, its chunks joined and checked against the whole's hash and its
+     * type; null when the active release no longer carries that picture or it fails. It reads files:
+     * call it off the main thread.
+     */
+    fun pictureBytes(name: String, sha256: String): NSData? = bundles.pictureBytes(name, sha256)?.data()
 
     val controller: FlowController = FlowController(
         transport, transport, transport, transport, transport, bundles, events,
@@ -432,6 +484,22 @@ class ShellBridge internal constructor(
         plugins = SwiftPlugins.of(plugins),
         newId = { Uuid.random().toString() },
         rootScroll = scroll,
+    )
+
+    /**
+     * The minimum app version of the session's environment for [platform] (`ios` from Swift: the lowest
+     * `CFBundleVersion` it serves, as a Long), or null when none is set or it could not be read
+     * (store-release; native-components, D5): read each time a session opens under another bundle
+     * profile or environment, as Android's `FlowShell.minimumAppVersion` is. Swift compares it with the
+     * installed build number (`CFBundleVersion`) and shows "Update this app" with the App Store link.
+     */
+    fun watchMinimumAppVersion(platform: String, callback: (Long?) -> Unit): ShellSubscription = watch(
+        transport.session
+            .map { session -> session?.contract?.let { c -> c.bundle?.profile?.let { p -> c.knownEnvironment?.let { e -> p to e } } } }
+            .distinctUntilChanged()
+            .filterNotNull()
+            .map { (profile, environment) -> transport.minimumAppVersion(profile, environment, platform) },
+        callback,
     )
 
     /** Starts the shell: verifies the stored bundle and restores what was saved. Call once, after the first watches. */
@@ -452,6 +520,15 @@ class ShellBridge internal constructor(
     fun watchActions(callback: (ShellActionsView) -> Unit): ShellSubscription = watch(controller.actionView) { callback(it.flat()) }
 
     fun watchAccount(callback: (ShellAccountView) -> Unit): ShellSubscription = watch(controller.account) { callback(it.flat()) }
+
+    /**
+     * The routes whose controls are not drawn (screen-availability), sorted: every route of the active
+     * flow that is off and not yet released. The Swift renderer leaves out a `Button`, `SplitButton` or
+     * `Chip`, and an item of a `NavigationBar`, `NavigationDrawer`, `Menu` or `ActionSheet`, whose action
+     * is `flow.navigate` to one of them, draws any other component without that action, and does not
+     * draw a bar or drawer left under its minimum of items.
+     */
+    fun watchHiddenRoutes(callback: (List<String>) -> Unit): ShellSubscription = watch(controller.hiddenRoutes) { callback(it.sorted()) }
 
     /** The pack in effect, as its id and resolved JSON ([ShellSink.activate]). */
     fun watchPack(callback: (String, String) -> Unit): ShellSubscription = watch(controller.activePack) { callback(it.id, PackText.of(it)) }
@@ -598,6 +675,7 @@ private class SinkAdapter(private val swift: ShellSink) : SurfaceSink {
     override fun select(surfaceId: String, selection: Selection?) = swift.select(surfaceId, selection?.route, selection?.position ?: -1)
     override fun window(classes: WindowClasses) = swift.window(classes.width.wire, classes.height.wire)
     override fun activate(pack: ResolvedPack) = swift.activate(pack.id, PackText.of(pack))
+    override fun icons(icons: ReleaseIcons?) = swift.icons(icons)
 }
 
 /** A pack as resolved-pack JSON for Swift, encoded once per pack: the shell hands the same pack over several times. */
@@ -653,12 +731,15 @@ private fun ShellStatus.code(): String = when (this) {
     is ShellStatus.Failure -> "FAILURE"
     is ShellStatus.Unsupported -> "UNSUPPORTED"
     is ShellStatus.Fallback -> "FALLBACK"
+    ShellStatus.Unavailable -> "UNAVAILABLE"
+    is ShellStatus.UpdateRequired -> "UNAVAILABLE"
 }
 
 private fun ShellStatus.failure(): String? = when (this) {
     is ShellStatus.Failure -> code
     is ShellStatus.Unsupported -> code
     is ShellStatus.Fallback -> code
+    is ShellStatus.UpdateRequired -> ReleaseFit.UPDATE_REQUIRED
     else -> null
 }
 
@@ -669,9 +750,16 @@ private fun RouteStatus.code(): String = when (this) {
     RouteStatus.Ready -> "READY"
     is RouteStatus.Failure -> "FAILURE"
     is RouteStatus.Unsupported -> "UNSUPPORTED"
+    RouteStatus.Unavailable -> "UNAVAILABLE"
+    is RouteStatus.UpdateRequired -> "UNAVAILABLE"
 }
 
-private fun RouteStatus.failure(): String? = (this as? RouteStatus.Failure)?.code ?: (this as? RouteStatus.Unsupported)?.code
+private fun RouteStatus.failure(): String? = when (this) {
+    is RouteStatus.Failure -> code
+    is RouteStatus.Unsupported -> code
+    is RouteStatus.UpdateRequired -> ReleaseFit.UPDATE_REQUIRED
+    else -> null
+}
 
 private fun StackEntry.flat(status: String, code: String?, reloading: Boolean) = ShellEntryView(id, route, surfaceId, status, code, reloading, stale)
 

@@ -2,7 +2,9 @@ package com.orchel.catalog.g1
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -31,7 +33,9 @@ object MoreLess {
 /**
  * [text] drawn by its pack at the lines [contract] gives (null: all), reporting whether it overflows
  * them, with [more] drawn below it while the text overflows or is open: the control's label and what
- * pressing it does. Without `expandable` this is [text] alone at `maxLines`.
+ * pressing it does. Without `expandable` this is [text] alone at `maxLines`. Drawn open (render-open,
+ * [DrawnOpen][com.orchel.catalog.overlay.DrawnOpen]) a text that overflows opens as after a tap on More:
+ * whole, with Less below it; one that fits stays as it is, with no control.
  */
 @Composable
 fun Expandable(
@@ -43,9 +47,25 @@ fun Expandable(
     if (!contract.expandable || contract.maxLines == null) return text(modifier, contract.maxLines, {})
     var expanded by rememberSaveable { mutableStateOf(false) }
     var overflows by remember { mutableStateOf(false) }
-    Column(modifier) {
+    // A tap on More, once the text is seen to overflow, where it is drawn open.
+    OpensWhenOverflowing(overflows) { expanded = true }
+    // The text and its control stacked in exact px (the proof gate).
+    com.orchel.catalog.style.ExactColumn(modifier) {
         text(Modifier, contract.lines(expanded)) { if (!expanded) overflows = it }
         if (expanded || contract.offersMore(overflows)) more(if (expanded) MoreLess.LESS else MoreLess.MORE) { expanded = !expanded }
+    }
+}
+
+@Composable
+private fun OpensWhenOverflowing(overflows: Boolean, open: () -> Unit) {
+    if (!com.orchel.catalog.overlay.isDrawnOpen) return
+    val latest by rememberUpdatedState(open)
+    var opened by remember { mutableStateOf(false) }
+    LaunchedEffect(overflows) {
+        if (overflows && !opened) {
+            opened = true
+            latest()
+        }
     }
 }
 

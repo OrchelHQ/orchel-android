@@ -1,5 +1,13 @@
 package com.orchel.catalog.material.g1
 
+import com.orchel.catalog.DrawnLooks
+import com.orchel.catalog.PartLook
+import com.orchel.catalog.ref
+import com.orchel.catalog.reportLooks
+import com.orchel.catalog.surfaceLook
+import com.orchel.catalog.textLook
+import com.orchel.catalog.with
+import androidx.compose.ui.unit.dp
 import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.Badge
@@ -18,9 +26,9 @@ import com.orchel.catalog.icons.catalogIcon
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import com.orchel.catalog.orchel.Child
 import com.orchel.catalog.g1.BadgeContract
+import com.orchel.catalog.g1.badgeAnchor
 import com.orchel.catalog.g1.BadgeSpec
 import com.orchel.catalog.g1.BadgeVariant
 import com.orchel.catalog.recipe
@@ -35,10 +43,22 @@ internal object MaterialBadge : BadgeContract() {
     override fun A2uiComponentScope.Draw(spec: BadgeSpec, modifier: Modifier) {
         val recipe = recipe("Badge", spec.variant.wire)
         // core-components: the family (`badge<Family>`, soft), then `badge<Family>Solid` when solid.
-        val style = recipe.part("badge", *spec.details)
+        val style = spec.toned(recipe.part("badge", *spec.details))
         val badge: @Composable (Modifier) -> Unit = { badgeModifier ->
             val spoken = spec.spoken
-            val node = badgeModifier.clearAndSetSemantics { if (spoken != null) contentDescription = spoken }
+            val typography = androidx.compose.material3.MaterialTheme.typography
+            val node = badgeModifier.reportLooks {
+                val tag = spec.variant == BadgeVariant.Tag && spec.shown != null
+                val text = spec.shown != null && spec.variant != BadgeVariant.Dot
+                val pill = if (tag) style.surfaceLook("badge", inset = true) else PartLook("badge", fill = style.background, radius = DrawnLooks.MATERIAL_CORNER_FULL, source = buildMap { style.ref("background")?.let { put("fill", it) }; put("radius", "platform.material.cornerFull") })
+                listOf(
+                    when {
+                        tag -> pill.with(style.textLook("badge"))
+                        text -> pill.with(style.textLook("badge", font = typography.labelSmall, fontSource = "platform.material.labelSmall"))
+                        else -> pill
+                    },
+                )
+            }.clearAndSetSemantics { if (spoken != null) contentDescription = spoken }
             val shown = spec.shown
             if (spec.variant == BadgeVariant.Tag && shown != null) {
                 // catalog-range: Material has no tag, so a Surface in the family's colours at `badgeTag`'s size, its glyph and Material's Text.
@@ -59,7 +79,7 @@ internal object MaterialBadge : BadgeContract() {
             Box(modifier) { badge(Modifier) }
         } else {
             val scope = this
-            BadgedBox(badge = { badge(Modifier) }, modifier = modifier.semantics(mergeDescendants = true) {}) { scope.Child(child) }
+            BadgedBox(badge = { badge(Modifier) }, modifier = modifier.badgeAnchor(spec)) { scope.Child(child) }
         }
     }
 }

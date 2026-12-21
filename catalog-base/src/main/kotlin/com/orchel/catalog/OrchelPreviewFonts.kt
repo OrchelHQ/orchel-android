@@ -4,12 +4,13 @@ import android.content.Context
 import java.io.File
 
 /**
- * Marks what only the SDK's preview host may call (preview-fonts). An app's fonts come with its store
- * build, from the project's `fonts/` through the host plugin, and production never loads a font at run
- * time (project-fonts, decision 1).
+ * Marks what only the SDK's preview host and render worker may call (preview-fonts). An app's fonts
+ * come with its store build, from the project's `fonts/` through the host plugin, and production never
+ * loads a font at run time (project-fonts, decision 1); a device draws its overlays in windows of their
+ * own (`OverlaysInSurface`).
  */
 @RequiresOptIn(
-    message = "Only the SDK's preview host reads fonts sent at run time: an app's own fonts come with its store build (project-fonts).",
+    message = "Only the SDK's preview host and render worker call this: an app's own fonts come with its store build (project-fonts), and a device's overlays keep their own windows.",
     level = RequiresOptIn.Level.ERROR,
 )
 @Retention(AnnotationRetention.BINARY)

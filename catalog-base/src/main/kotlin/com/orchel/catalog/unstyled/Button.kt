@@ -63,6 +63,8 @@ internal fun UnstyledButton(
   indication: Indication? = null,
   interactionSource: MutableInteractionSource? = null,
   contentAlignment: Alignment = Alignment.Center,
+  /** After (inside) the click and its role: what may only follow them, such as words said as one. */
+  inner: Modifier = Modifier,
   content: @Composable () -> Unit,
 ) {
   Box(
@@ -76,6 +78,7 @@ internal fun UnstyledButton(
           interactionSource = interactionSource,
         ),
       )
+      add(inner)
       if (enabled) {
         add(Modifier.pointerHoverIcon(PointerIcon.Default))
       }

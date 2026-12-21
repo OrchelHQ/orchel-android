@@ -30,4 +30,7 @@ object OrchelFonts {
     }
 
     internal fun resourceOf(family: String): Int? = registered[family]
+
+    /** The family [resId] was registered as, for a ruler naming what drew ([DrawnLooks.familyName]). */
+    internal fun familyOf(@FontRes resId: Int): String? = registered.entries.firstOrNull { it.value == resId }?.key
 }

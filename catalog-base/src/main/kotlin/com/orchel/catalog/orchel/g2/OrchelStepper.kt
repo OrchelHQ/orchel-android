@@ -1,5 +1,14 @@
 package com.orchel.catalog.orchel.g2
 
+import com.orchel.catalog.icons.iconRole
+import androidx.compose.ui.graphics.takeOrElse
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.background
+import com.orchel.catalog.PlacedDrawnBox
+import com.orchel.catalog.drawnHere
+import com.orchel.catalog.drawnAt
+import com.orchel.catalog.rememberDrawnBox
+import com.orchel.catalog.g1.ownSize
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.indication
@@ -65,7 +74,10 @@ internal object OrchelStepper : StepperComponent() {
         val recipe = recipe("Stepper")
         val label = recipe.part("label")
         if (model.compact) {
-            Box(modifier, contentAlignment = Alignment.CenterStart) { if (model.showsEmpty) Empty(model, recipe) else Pill(model, recipe) }
+            // The pill (or its empty button) is its own size: a stretching Row or Column leaves it so (renderer-parity).
+            // Its bounds are the touch areas round the pill; the pill (or the empty button) is its drawn box.
+            val drawn = rememberDrawnBox()
+            Box(modifier.ownSize().drawnAt(drawn), contentAlignment = Alignment.CenterStart) { if (model.showsEmpty) Empty(model, recipe, drawn) else Pill(model, recipe, drawn) }
             return
         }
         Row(
@@ -73,31 +85,41 @@ internal object OrchelStepper : StepperComponent() {
             horizontalArrangement = Arrangement.spacedBy(label.gap),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Label(model.label, label.type, label.content, Modifier.weight(1f).clearAndSetSemantics {})
+            // A disabled stepper's words are the recipe's `disabled` `label` and `value` (renderer-parity).
+            val stated = words(model)
+            val shown = stated.part("label")
+            Label(model.label, shown.type, shown.content, Modifier.weight(1f).alpha(shown.alpha).clearAndSetSemantics {})
             if (model.showsEmpty) {
                 Empty(model, recipe)
                 return@Row
             }
-            StepButton("decrement", "", "remove", "Decrease ${model.label}", model.canDecrement) { model.decrement() }
-            Value(model, recipe, "")
-            StepButton("increment", "", "add", "Increase ${model.label}", model.canIncrement) { model.increment() }
+            StepButton("decrement", "", iconRole("remove"), "Decrease ${model.label}", model.canDecrement) { model.decrement() }
+            Value(model, stated, "")
+            StepButton("increment", "", iconRole("add"), "Increase ${model.label}", model.canIncrement) { model.increment() }
         }
     }
 
+    /** The recipe the words are read from: its `disabled` state while the stepper is disabled. */
+    @Composable
+    private fun words(model: StepperModel): Recipe = recipe("Stepper", states = setOfNotNull("disabled".takeUnless { model.enabled }))
+
     /**
      * The value: the adjustable element, in `value` on [detail] (`Compact` in the pill), drawn at the
-     * part's `width` and `height` where it names them (orchel-drawer-fidelity), else at least its `minWidth`.
+     * part's `width` and `height` where it names them (orchel-drawer-fidelity), else at least its `minWidth`,
+     * the detail's too (`valueCompact.minWidth` in the pill; stepper-compact-width). [recipe] is [words]'s,
+     * so a disabled value takes the `disabled` state's colour and opacity (`valueCompact.opacity` in the pill).
      */
     @Composable
-    private fun Value(model: StepperModel, recipe: Recipe, detail: String) {
+    private fun Value(model: StepperModel, recipe: Recipe, detail: String, modifier: Modifier = Modifier) {
         val value = recipe.part("value", detail)
         val focused = recipe.with("focused").part("value", detail)
         val interactions = remember { MutableInteractionSource() }
         BasicText(
             model.shown,
             style = value.text.copy(textAlign = TextAlign.Center),
-            modifier = Modifier
-                .then(if (value.width.isSpecified) Modifier.width(value.width) else Modifier.widthIn(min = recipe.part("value").minWidth))
+            modifier = modifier
+                .alpha(value.alpha)
+                .then(if (value.width.isSpecified) Modifier.width(value.width) else Modifier.widthIn(min = value.minWidth))
                 .then(if (value.height.isSpecified) Modifier.height(value.height) else Modifier)
                 .focusRing(interactions, width = focused.focusRingWidth, color = focused.focusRing, offset = focused.focusRingWidth)
                 .focusable(interactionSource = interactions)
@@ -114,21 +136,21 @@ internal object OrchelStepper : StepperComponent() {
      * half is narrower; the layout takes the touch areas, the pill centred in it, as `touchTarget` does.
      */
     @Composable
-    private fun Pill(model: StepperModel, recipe: Recipe) {
+    private fun Pill(model: StepperModel, recipe: Recipe, drawn: PlacedDrawnBox? = null) {
         val fill = recipe.part("value", "Compact")
         val shape = recipe.part("empty").shape
         val target = LocalOrchelTokens.current.interactiveSize
-        val down = Step("decrement", "remove", "Decrease ${model.label}", model.canDecrement) { model.decrement() }
-        val up = Step("increment", "add", "Increase ${model.label}", model.canIncrement) { model.increment() }
+        val down = Step("decrement", iconRole("remove"), "Decrease ${model.label}", model.canDecrement) { model.decrement() }
+        val up = Step("increment", iconRole("add"), "Increase ${model.label}", model.canIncrement) { model.increment() }
         val downTouches = remember { MutableInteractionSource() }
         val upTouches = remember { MutableInteractionSource() }
         Layout(
             content = {
-                Box(Modifier.packShadow(fill.elevation, shape).partSurface(fill, shape))
+                Box(Modifier.then(if (drawn != null) Modifier.drawnHere(drawn) else Modifier).packShadow(fill.elevation, shape).partSurface(fill, shape))
                 StepVisual(down, "Compact", downTouches)
                 StepVisual(up, "Compact", upTouches)
                 StepTouch(down, downTouches, Modifier)
-                Value(model, recipe, "Compact")
+                Value(model, words(model), "Compact")
                 StepTouch(up, upTouches, Modifier)
             },
         ) { measurables, constraints ->
@@ -165,7 +187,7 @@ internal object OrchelStepper : StepperComponent() {
      * its `elevation`; it answers touches on at least `sys.size.target` each way, centred on it.
      */
     @Composable
-    private fun Empty(model: StepperModel, recipe: Recipe) {
+    private fun Empty(model: StepperModel, recipe: Recipe, drawn: PlacedDrawnBox? = null) {
         val enabled = model.canIncrement
         val states = recipe("Stepper", states = setOfNotNull("disabled".takeUnless { enabled }))
         val empty = states.part("empty")
@@ -182,6 +204,7 @@ internal object OrchelStepper : StepperComponent() {
         ) {
             Box(
                 Modifier
+                    .then(if (drawn != null) Modifier.drawnHere(drawn) else Modifier)
                     .focusRing(interactions, width = focused.focusRingWidth, color = focused.focusRing, shape = empty.shape, offset = focused.focusRingWidth)
                     .drawnSize(empty)
                     .alpha(empty.alpha)
@@ -220,25 +243,27 @@ internal object OrchelStepper : StepperComponent() {
 
     /**
      * A button as drawn, from its own part on [detail]: at the part's `width` and `height` where it names
-     * them, else at its `minWidth` and `minHeight` as before; its press shown in its shape.
+     * them, else at its `minWidth` and `minHeight`, its glyph at its `iconSize`, each read on [detail] too
+     * (`decrementCompact` in the pill; stepper-compact-width); its press shown in its shape.
      */
     @Composable
     private fun StepVisual(step: Step, detail: String, interactions: MutableInteractionSource) {
         val recipe = recipe("Stepper", states = setOfNotNull("disabled".takeUnless { step.enabled }))
         val style = recipe.part(step.part, detail)
-        val base = recipe.part(step.part)
         val focused = recipe.with("focused").part(step.part, detail)
         Box(
             Modifier
                 .focusRing(interactions, width = focused.focusRingWidth, color = focused.focusRing, shape = style.shape, offset = focused.focusRingWidth)
-                .size(style.width.takeOrElse { base.minWidth }, style.height.takeOrElse { base.minHeight })
+                .size(style.width.takeOrElse { style.minWidth }, style.height.takeOrElse { style.minHeight })
                 .alpha(style.alpha)
                 .packShadow(style.elevation, style.shape)
                 .clip(style.shape)
+                // The step's own fill (`decrementCompact.background`, renderer-parity's honoured pairs), under its press.
+                .background(style.background.takeOrElse { Color.Transparent }, style.shape)
                 .indication(interactions, recipe.indication(step.part, detail))
                 .border(style.borderWidth, style.border, style.shape),
             contentAlignment = Alignment.Center,
-        ) { Glyph(step.icon, style.content, size = base.iconSize) }
+        ) { Glyph(step.icon, style.content, size = style.iconSize) }
     }
 }
 

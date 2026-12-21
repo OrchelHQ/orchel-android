@@ -23,6 +23,17 @@ sealed interface ShellStatus {
     data class Unsupported(val code: String) : ShellStatus
     /** Nothing from the service could be shown; the installed Tier 0 template is, without any value (hot-bundle-delivery). */
     data class Fallback(val code: String) : ShellStatus
+    /**
+     * The root's route is off (screen-availability): a live screen the server stopped, which an
+     * action's `after.replace` made the root. No load is asked; the shell says it is not available.
+     */
+    data object Unavailable : ShellStatus
+    /**
+     * The root's screen names components this build lacks, or holds at another digest than its release
+     * requires (native-components, D5): the availability state with the reason `update-required`,
+     * "Update the app to use this" with the store link. No load is asked; [components] are names only.
+     */
+    data class UpdateRequired(val components: List<String>) : ShellStatus
 }
 
 data class ShellUiState(
@@ -46,6 +57,17 @@ sealed interface RouteStatus {
     data object Ready : RouteStatus
     data class Failure(val code: String) : RouteStatus
     data class Unsupported(val code: String) : RouteStatus
+    /**
+     * The entry's route is off (screen-availability): a live screen the server stopped (`offWhen`). It
+     * keeps its place on the stack, no load is asked, and the shell says it is not available, with back.
+     */
+    data object Unavailable : RouteStatus
+    /**
+     * The entry's screen names components this build lacks, or holds at another digest than its release
+     * requires (native-components, D5): it keeps its place on the stack, no load is asked, and the shell
+     * shows "Update the app to use this" with the store link, and back. [components] are names only.
+     */
+    data class UpdateRequired(val components: List<String>) : RouteStatus
 }
 
 /** A committed load of a surface, as the shell needs it: what a handle or an action names, and the definition it drew. Value-free. */
@@ -159,6 +181,12 @@ interface SurfaceSink {
 
     /** [pack] is in effect from the next frame: the chrome and the next surface draw in it. */
     fun activate(pack: ResolvedPack)
+
+    /**
+     * [icons] (the active release's, sdk-icons-from-data) draw from the next surface presented; null
+     * with no release, and then no icon draws. A sink that draws no icon ignores it.
+     */
+    fun icons(icons: com.orchel.core.icons.ReleaseIcons?) {}
 }
 
 /**

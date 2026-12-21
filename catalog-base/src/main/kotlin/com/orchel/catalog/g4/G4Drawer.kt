@@ -1,5 +1,6 @@
 package com.orchel.catalog.g4
 
+import com.orchel.catalog.overlay.OpensWhenDrawnOpen
 import androidx.a2ui.compose.runtime.A2uiComponentProperties
 import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.a2ui.compose.runtime.A2uiProperty
@@ -24,6 +25,9 @@ import androidx.compose.ui.semantics.collectionInfo
 import androidx.compose.ui.semantics.collectionItemInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import com.orchel.catalog.hides
+import com.orchel.catalog.style.LookDrawerPanel
+import com.orchel.catalog.style.lookObject
 import com.orchel.catalog.overlay.OverlayTrigger
 import com.orchel.core.contract.DrawerItem
 import com.orchel.core.contract.NavigationDrawerContract
@@ -94,15 +98,21 @@ internal abstract class NavigationDrawerComponent : A2uiComponent {
     @Composable
     final override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
         val drawer = LocalScaffoldDrawer.current ?: return
+        OpensWhenDrawnOpen { drawer.open() }
         val entries = properties.get(G4Schema.drawerItems).orEmpty().take(NavigationDrawerContract.MAX_ITEMS)
-        val items = entries.mapIndexedNotNull { i, item ->
+        val written = entries.mapIndexedNotNull { i, item ->
             val label = item.get(G4Schema.drawerLabel) ?: return@mapIndexedNotNull null
             DrawerItem(label, JsonPrimitive(i), item.get(G4Schema.drawerIcon), item.get(G4Schema.drawerBadge) ?: false, item.get(G4Schema.drawerHeading))
         }
+        // A destination whose route is hidden is not drawn, and a drawer left under its minimum is not drawn at all (screen-availability).
+        val hidden = com.orchel.catalog.LocalHiddenRoutes.current
+        val shownAt = written.indices.filterNot { hidden.hides(entries[(written[it].action as JsonPrimitive).content.toInt()].get(G4Schema.drawerAction)) }
+        if (shownAt.size < written.size && shownAt.size < NavigationDrawerContract.MIN_ITEMS) return
+        val items = shownAt.map { written[it] }
         if (items.isEmpty()) return
         val actions = items.map { item -> entries[(item.action as JsonPrimitive).content.toInt()].get(G4Schema.drawerAction) }
         val bound = G4Schema.drawerSelected in properties
-        val selection = rememberSelection(properties, "selected", items.size)
+        val selection = rememberSelection(properties, "selected", written.size).over(shownAt)
         val contract = NavigationDrawerContract(items, if (bound) selection.index else null)
         val latest by rememberUpdatedState(contract)
         val currentActions by rememberUpdatedState(actions)
@@ -125,11 +135,23 @@ internal abstract class NavigationDrawerComponent : A2uiComponent {
             }
             drawer.close()
         }
+        // census-batch-7: a looked drawer's panel is drawn by its look in the pack's own host (opening, scrim, motion, gesture).
+        properties.lookObject()?.let { look ->
+            DrawLookedDrawer(model, modifier, com.orchel.catalog.style.drawerLookWidth(look)) { panel -> LookDrawerPanel(model, look, panel) }
+            return
+        }
         DrawDrawer(model, modifier)
     }
 
     @Composable
     abstract fun A2uiComponentScope.DrawDrawer(model: NavigationDrawerModel, modifier: Modifier)
+
+    /**
+     * census-batch-7: the pack's host for a looked panel no wider than [width]: it opens, slides, draws the
+     * scrim, takes the gesture and back exactly as for its own panel, and [panel] draws in the modifier it gives.
+     */
+    @Composable
+    abstract fun A2uiComponentScope.DrawLookedDrawer(model: NavigationDrawerModel, modifier: Modifier, width: androidx.compose.ui.unit.Dp, panel: @Composable (Modifier) -> Unit)
 }
 
 /** The items' column: one selectable group, read as a list of [count] (the contract's "n of m"). */

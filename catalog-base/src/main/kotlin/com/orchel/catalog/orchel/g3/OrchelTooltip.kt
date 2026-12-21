@@ -1,5 +1,14 @@
 package com.orchel.catalog.orchel.g3
 
+import com.orchel.catalog.style.LookTooltip
+import com.orchel.catalog.style.lookObject
+import androidx.compose.foundation.layout.Box
+import com.orchel.catalog.textLook
+import com.orchel.catalog.with
+import com.orchel.catalog.overlay.overlayPanel
+import com.orchel.catalog.surfaceLook
+import com.orchel.catalog.reportLooks
+import com.orchel.catalog.overlay.OpensWhenDrawnOpen
 import androidx.a2ui.compose.runtime.A2uiComponentProperties
 import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.a2ui.compose.ui.A2uiComponent
@@ -35,10 +44,13 @@ internal object OrchelTooltip : A2uiComponent {
     @Composable
     override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
         val anchorId = properties.get(G3Properties.anchor) ?: return
+        // census-batch-6: a looked Tooltip draws its bubble by its look under every drawer set; where and when it shows stay the platform's.
+        properties.lookObject()?.let { return LookTooltip(properties, anchorId, it, modifier) }
         val tip = properties.bind(G3Properties.tipText).orEmpty()
         val recipe = recipe("Tooltip", null, setOf("open"))
         val anchor = recipe.part("anchor")
         var open by remember { mutableStateOf(false) }
+        OpensWhenDrawnOpen { open = true }
         val trigger = rememberOverlayTrigger()
         TooltipAnchor(tip, trigger, anchor.minWidth, anchor.minHeight, onShow = { open = true }, modifier = modifier) { G3Child(anchorId) }
         TipTimer(open) { open = false }
@@ -46,15 +58,18 @@ internal object OrchelTooltip : A2uiComponent {
         Overlay(open, onDismiss = { open = false }, kind = OverlayKind.TOOLTIP, trigger = trigger) {
             val bubble = recipe.part("tip")
             val outer = recipe.part("tipOuter")
-            OrchelText(
-                tip,
-                bubble,
+            // The bubble is a container with the padding and the text inside it, so the text node is the words alone.
+            Box(
                 Modifier
                     .padding(horizontal = outer.paddingX, vertical = outer.paddingY)
                     .widthIn(max = bubble.width)
                     .partPanel(bubble)
+                    .overlayPanel()
+                    .reportLooks { listOf(bubble.surfaceLook("tip", inset = true).with(bubble.textLook("tip"))) }
                     .padding(horizontal = bubble.paddingX, vertical = bubble.paddingY),
-            )
+            ) {
+                OrchelText(tip, bubble)
+            }
         }
     }
 }

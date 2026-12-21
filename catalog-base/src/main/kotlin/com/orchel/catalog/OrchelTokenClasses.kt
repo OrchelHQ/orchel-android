@@ -31,6 +31,7 @@ class OrchelColorsSurface(
     val inversePressed: Color,
     val scrim: Color,
     val media: Color,
+    val inverseControl: Color? = null,
 )
 
 class OrchelColorsText(
@@ -59,6 +60,7 @@ class OrchelColorsBrand(
     val onContainer: Color,
     val tint: Color,
     val tintPressed: Color,
+    val control: Color? = null,
 )
 
 class OrchelStatusFamily(
@@ -101,6 +103,26 @@ class OrchelColorsChart(
     val soft: Color,
 )
 
+class OrchelAvatarColors(
+    val fill: Color,
+    val content: Color,
+)
+
+class OrchelColorsAvatar(
+    val color1: OrchelAvatarColors? = null,
+    val color2: OrchelAvatarColors? = null,
+    val color3: OrchelAvatarColors? = null,
+    val color4: OrchelAvatarColors? = null,
+    val color5: OrchelAvatarColors? = null,
+    val color6: OrchelAvatarColors? = null,
+    val color7: OrchelAvatarColors? = null,
+    val color8: OrchelAvatarColors? = null,
+    val color9: OrchelAvatarColors? = null,
+    val color10: OrchelAvatarColors? = null,
+    val color11: OrchelAvatarColors? = null,
+    val color12: OrchelAvatarColors? = null,
+)
+
 class OrchelColors(
     val surface: OrchelColorsSurface,
     val text: OrchelColorsText,
@@ -109,6 +131,7 @@ class OrchelColors(
     val status: OrchelColorsStatus,
     val chart: OrchelColorsChart,
     val rating: Color,
+    val avatar: OrchelColorsAvatar? = null,
 )
 
 class OrchelTypeStep(

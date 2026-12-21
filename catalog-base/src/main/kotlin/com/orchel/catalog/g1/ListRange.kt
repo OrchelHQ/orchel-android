@@ -201,7 +201,7 @@ enum class ListVariant(override val wire: String) : Wire {
     companion object {
         val Property = A2uiProperty.stringEnum("variant", entries.map { it.wire }, false, "The platform's plain or grouped list: plain, grouped or inset.")
 
-        fun of(wire: String?): ListVariant = entries.firstOrNull { it.wire == wire } ?: Plain
+        fun of(wire: String?): ListVariant = entries.firstOrNull { it.wire == wire } ?: Defaults.listVariant
     }
 }
 
@@ -261,8 +261,8 @@ class PullState {
  * The pull gesture (catalog-range), on foundation: a downward drag that starts on the list while the
  * surface around it is scrolled to its top ([surface]; null, no scroller is known, taken as at the top)
  * pulls; released past [threshold] it raises [onRefresh]. Every other drag is left to the surface's own
- * scroll, so the list still scrolls the page. The list does not scroll itself (it is laid out eagerly
- * inside the surface), so a nested-scroll pull (Material's `pullToRefresh`) would never be offered.
+ * scroll, so the list still scrolls the page. The list does not scroll itself (it is laid out in the
+ * surface's own scroll), so a nested-scroll pull (Material's `pullToRefresh`) would never be offered.
  */
 fun Modifier.pullGesture(state: PullState, surface: ScrollState?, threshold: Float, enabled: Boolean, onRefresh: () -> Unit): Modifier =
     if (!enabled) this else pointerInput(state, surface, threshold) {

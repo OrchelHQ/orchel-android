@@ -1,6 +1,17 @@
 package com.orchel.catalog.material.g3
 
+import com.orchel.catalog.paddingSources
+import com.orchel.catalog.material.materialTextLook
+import com.orchel.catalog.material.materialPanelLook
+import com.orchel.catalog.ref
+import com.orchel.catalog.with
+import com.orchel.catalog.PartLook
+import com.orchel.catalog.surfaceLook
+import com.orchel.catalog.glyphLook
+import com.orchel.catalog.textLook
+import com.orchel.catalog.reportLooks
 import androidx.compose.foundation.layout.Arrangement
+import com.orchel.catalog.overlay.overlayPanel
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -47,13 +58,16 @@ internal object MaterialAlert : AlertComponent() {
         val dialog = modal.part("container")
         val outer = modal.part("containerOuter")
         Surface(
-            Modifier.padding(horizontal = outer.paddingX, vertical = outer.paddingY).widthIn(min = dialog.minWidth, max = dialog.width),
+            Modifier.padding(horizontal = outer.paddingX, vertical = outer.paddingY).widthIn(min = dialog.minWidth, max = dialog.width).overlayPanel().reportLooks {
+                // The Modal's dialog frame (its inset) round the Alert's own fill.
+                listOf(materialPanelLook("container", container, AlertDialogDefaults.shape, padding = listOf(dialog.paddingY, dialog.paddingX, dialog.paddingY, dialog.paddingX), paddings = dialog.paddingSources()))
+            },
             shape = AlertDialogDefaults.shape,
             color = container.background,
         ) {
             Column(Modifier.padding(horizontal = dialog.paddingX, vertical = dialog.paddingY)) {
-                Text(model.title, Modifier.fillMaxWidth().semantics { heading() }, style = title.text)
-                if (model.text != null) Text(model.text, Modifier.fillMaxWidth().padding(top = title.gap), style = text.text)
+                Text(model.title, Modifier.fillMaxWidth().semantics { heading() }.reportLooks { listOf(title.textLook("title")) }, style = title.text)
+                if (model.text != null) Text(model.text, Modifier.fillMaxWidth().reportLooks { listOf(text.textLook("text")) }.padding(top = title.gap), style = text.text)
                 FlowRow(
                     Modifier.fillMaxWidth().padding(top = dialog.paddingY),
                     horizontalArrangement = Arrangement.spacedBy(actions.gap, Alignment.End),
@@ -63,7 +77,10 @@ internal object MaterialAlert : AlertComponent() {
                         val style = recipe.part("actions", answer.detail)
                         TextButton(
                             onClick = answer.press,
-                            modifier = Modifier.heightIn(min = style.minHeight).answerFocus(answer),
+                            // Material's text button: no fill, full corners, the recipe's ink and type.
+                            modifier = Modifier.heightIn(min = style.minHeight).answerFocus(answer).reportLooks {
+                                listOf(style.textLook("actions").with(PartLook("actions", radius = com.orchel.catalog.DrawnLooks.MATERIAL_CORNER_FULL, source = mapOf("radius" to "platform.material.cornerFull"))))
+                            },
                             colors = ButtonDefaults.textButtonColors(contentColor = style.content),
                         ) { Text(answer.label, style = style.type) }
                     }

@@ -58,7 +58,7 @@ object SavedStacks {
         RESTORE_PATH,
         /** A value of another type or over its bound, or a document over [MAX_BYTES]. */
         RESTORE_BOUND,
-        /** A route, edge or handle the active flow does not allow; the stack ends beneath it. */
+        /** A route, edge or handle the active flow does not allow, or a route that is off (screen-availability); the stack ends beneath it. */
         RESTORE_ROUTE,
     }
 
@@ -118,9 +118,18 @@ object SavedStacks {
      * root entry must be the flow's root, or (tab-routes) one of [replaceTargets], the routes a
      * declared action of the active bundle replaces the stack with, taking no handle; every entry
      * above it must follow an edge of [flow], with a handle exactly when its route takes one. With no
-     * flow nothing can be restored.
+     * flow nothing can be restored. A route in [off] (screen-availability: one that is off now, of
+     * either form) is one the flow no longer allows: the stack is cut at it, and a stack that starts at
+     * one is not restored.
      */
-    fun read(text: String, profile: String, scopes: ScopeSet, flow: FlowDocument?, replaceTargets: Set<String> = emptySet()): Read {
+    fun read(
+        text: String,
+        profile: String,
+        scopes: ScopeSet,
+        flow: FlowDocument?,
+        replaceTargets: Set<String> = emptySet(),
+        off: Set<String> = emptySet(),
+    ): Read {
         if (text.encodeToByteArray().size > MAX_BYTES) return Read.Discarded(Refusal.RESTORE_BOUND)
         val document = runCatching { Json.parseToJsonElement(text) as? JsonObject }.getOrNull()
             ?: return Read.Discarded(Refusal.RESTORE_FORMAT)
@@ -142,11 +151,11 @@ object SavedStacks {
         if (flow == null) return Read.Discarded(Refusal.RESTORE_ROUTE)
         val rootRoute = flow.routes[rootEntry.route]
         val rooted = rootEntry.route == flow.root || (rootEntry.route in replaceTargets && rootRoute?.handle == null)
-        if (!rooted || rootEntry.surface != rootRoute?.surface || rootEntry.handle != null) return Read.Discarded(Refusal.RESTORE_ROUTE)
+        if (!rooted || rootEntry.surface != rootRoute?.surface || rootEntry.handle != null || rootEntry.route in off) return Read.Discarded(Refusal.RESTORE_ROUTE)
         // Above the root: the first entry the flow does not allow ends the stack beneath it.
         val kept = mutableListOf(rootEntry)
         for (entry in entries.drop(1)) {
-            if (!allowed(flow, rootEntry.route, kept.last().route, entry)) return Read.Ok(SavedStack(profile, scopes.version, kept), Refusal.RESTORE_ROUTE)
+            if (entry.route in off || !allowed(flow, rootEntry.route, kept.last().route, entry)) return Read.Ok(SavedStack(profile, scopes.version, kept), Refusal.RESTORE_ROUTE)
             kept += entry
         }
         if (kept.size > flow.maxDepth) return Read.Ok(SavedStack(profile, scopes.version, kept.take(flow.maxDepth)), Refusal.RESTORE_ROUTE)

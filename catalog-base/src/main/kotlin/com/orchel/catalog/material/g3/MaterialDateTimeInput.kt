@@ -1,5 +1,7 @@
 package com.orchel.catalog.material.g3
 
+import com.orchel.catalog.icons.iconRole
+import com.orchel.catalog.overlay.PackWindowDim
 import android.text.format.DateFormat
 import androidx.a2ui.compose.runtime.A2uiComponentProperties
 import androidx.a2ui.compose.runtime.A2uiComponentScope
@@ -108,7 +110,7 @@ internal object MaterialDateTimeInput : A2uiComponent {
                     if (label != null) Text(label, color = recipe.part("label").content, style = MaterialTheme.typography.bodySmall)
                     Text(shown ?: G3Strings.NOT_SET, style = field.text)
                 }
-                CatalogIcon(if (kind == DateKind.TIME) "schedule" else "calendarToday", modifier = Modifier.size(fieldIcon.iconSize), tint = fieldIcon.content)
+                CatalogIcon(iconRole(if (kind == DateKind.TIME) "schedule" else "calendarToday"), modifier = Modifier.size(fieldIcon.iconSize), tint = fieldIcon.content)
             }
         }
 
@@ -145,6 +147,8 @@ internal object MaterialDateTimeInput : A2uiComponent {
                     },
                     dismissButton = { TextButton(onClick = close) { Text(G3Strings.CANCEL) } },
                 ) {
+                    // Material's own dialog window, dimmed by the pack's scrim as the overlay host's are.
+                    PackWindowDim()
                     // Material marks the system's today, which no clock can be passed to; where the catalog's
                     // clock says another day (a pinned clock), that mark would be on the wrong day, so it goes.
                     val colors = DatePickerDefaults.colors().let { base ->
@@ -167,7 +171,10 @@ internal object MaterialDateTimeInput : A2uiComponent {
                     },
                     title = { Text(label ?: G3Strings.CHOOSE_TIME) },
                     dismissButton = { TextButton(onClick = close) { Text(G3Strings.CANCEL) } },
-                ) { TimePicker(state) }
+                ) {
+                    PackWindowDim()
+                    TimePicker(state)
+                }
             }
         }
         ReturnFocus(open = stage != null, trigger)

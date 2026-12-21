@@ -21,9 +21,17 @@ import kotlinx.serialization.json.JsonPrimitive
  * `orchel_contracts/state.py`; the two answer the same lookups with the same codes.
  */
 class ScopeSet(val version: Int, val scopes: Map<String, ScopeSchema>) {
-    fun surface(surfaceId: String): ScopeSchema? = scopes.values.firstOrNull { it.kind == ScopeKind.SURFACE && it.surface == surfaceId }
+    /** The first surface scope of each surface, and the first scope of each kind: a lookup costs the same however many screens the app has. */
+    private val bySurface: Map<String?, ScopeSchema> by lazy {
+        buildMap { for (scope in scopes.values) if (scope.kind == ScopeKind.SURFACE && scope.surface !in this) put(scope.surface, scope) }
+    }
+    private val byKind: Map<ScopeKind, ScopeSchema> by lazy {
+        buildMap { for (scope in scopes.values) if (scope.kind !in this) put(scope.kind, scope) }
+    }
 
-    fun ofKind(kind: ScopeKind): ScopeSchema? = scopes.values.firstOrNull { it.kind == kind }
+    fun surface(surfaceId: String): ScopeSchema? = bySurface[surfaceId]
+
+    fun ofKind(kind: ScopeKind): ScopeSchema? = byKind[kind]
 
     /** The schema node an absolute [path] names for [surfaceId], and whether it is under a mount. */
     fun lookup(surfaceId: String, path: String): Lookup {

@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.runtime.Composable
@@ -26,6 +25,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
 import com.orchel.catalog.orchel.Draw
 
@@ -76,7 +76,7 @@ object RowAlign {
 
     /** The typed alignment for [wire]: `baseline` is a start row (its baseline is [Baseline]); absent or unknown, AndroidX's default. */
     fun of(wire: String?): A2uiBasicCatalogV1.Row.Align =
-        A2uiBasicCatalogV1.Row.Align.entries.firstOrNull { it.value == wire } ?: if (wire == BASELINE) A2uiBasicCatalogV1.Row.Align.Start else A2uiBasicCatalogV1.Row.Align.Default
+        A2uiBasicCatalogV1.Row.Align.entries.firstOrNull { it.value == wire } ?: if (wire == BASELINE) A2uiBasicCatalogV1.Row.Align.Start else Defaults.rowAlign
 
     /** Whether the Row being drawn aligns its children by baseline; provided around its typed content, read once. */
     val Baseline = compositionLocalOf { false }
@@ -104,6 +104,7 @@ fun RowLayout(
     stretchJustify: Boolean,
     modifier: Modifier,
     baseline: Boolean = false,
+    stretchFlexibleOnly: Boolean = Defaults.rowStretchFlexibleOnly,
 ) {
     val stretch = align == A2uiBasicCatalogV1.Row.Align.Stretch && !baseline
     val vertical = when (align) {
@@ -113,7 +114,7 @@ fun RowLayout(
     }
     NoGutter {
         val states = children.map { scope.observeA2uiComponentState(it) }
-        val weighted = states.any { it.layoutWeight(stretchJustify) != null }
+        val weighted = states.any { it.layoutWeight(stretchJustify, inRow = true) != null }
         if (!stretch && !weighted) {
             // Nothing shares the free width, so a row that no longer fits (2x text, a narrow window)
             // wraps whole children onto the next line at the same gap, never breaking a word (brief 3.5).
@@ -135,14 +136,19 @@ fun RowLayout(
             }
             return@NoGutter
         }
-        Row(if (stretch) modifier.fillMaxHeight() else modifier, horizontalArrangement = arrangement, verticalAlignment = vertical) {
+        // A stretching row is as tall as its tallest child, its height open or not, and fills only its
+        // flexible children's height (the renderer contract's `rowStretch`, [stretched]).
+        Row(if (stretch) modifier.tallestChildHeight() else modifier, horizontalArrangement = arrangement, verticalAlignment = vertical) {
             val onBaseline = if (baseline) Modifier.alignByBaseline() else Modifier
             children.forEachIndexed { index, reference ->
                 key(reference.id, reference.baseDataPath) {
                     val state = states[index]
-                    val weight = state.layoutWeight(stretchJustify)
-                    val child = (if (stretch) Modifier.fillMaxHeight() else onBaseline).then(if (weight != null) Modifier.weight(weight) else Modifier)
-                    Stacked(states, index, arrangement.spacing) { Draw(state, child.then(it)) }
+                    val weight = state.layoutWeight(stretchJustify, inRow = true)
+                    val weighted = if (weight != null) Modifier.weight(weight) else Modifier
+                    Stacked(states, index, arrangement.spacing) {
+                        if (stretch) Draw(state, weighted.then(it).stretched(StretchAxis.Height, stretchFlexibleOnly))
+                        else Draw(state, onBaseline.then(weighted).then(it))
+                    }
                 }
             }
         }
@@ -151,7 +157,7 @@ fun RowLayout(
 
 /**
  * Children in a column; a child's `weight`, a filling spacer, or a stretched justify shares the free
- * height. A column spans its parent's width, so the gutter passes through to its children
+ * height. `align: stretch` fills a flexible child's width; one with its own width keeps it ([stretched]). A column spans its parent's width, so the gutter passes through to its children
  * (design-foundations): what bleeds in it (a horizontal List, Tabs, a full-width Divider, a ListItem
  * under Material's drawers) bleeds, a ListItem under the `orchel` drawers sits on the gutter as a
  * cell, and only its first child can be the surface's lead
@@ -166,6 +172,8 @@ fun ColumnLayout(
     stretchJustify: Boolean,
     modifier: Modifier,
     segments: ListVariant? = null,
+    stretchFlexibleOnly: Boolean = Defaults.columnStretchFlexibleOnly,
+    edges: Boolean = true,
 ) {
     val stretch = align == A2uiBasicCatalogV1.Column.Align.Stretch
     val horizontal = when (align) {
@@ -177,18 +185,24 @@ fun ColumnLayout(
     // A scrolling surface's root Column is at least the viewport's height, so `justify` has room to work.
     val viewport = LocalSurfaceViewport.current
     val sized = if (viewport.isSpecified) Modifier.heightIn(min = viewport) else Modifier
+    // The body's top Column (catalog-reach): its direct children may bleed to the edges, the first to the top too.
+    val bodyTop = if (edges) LocalBodyTop.current else null
+    val gutter = LocalGutter.current
     Column((if (stretch) modifier.fillMaxWidth() else modifier).then(sized), verticalArrangement = arrangement, horizontalAlignment = horizontal) {
         val states = children.map { scope.observeA2uiComponentState(it) }
         children.forEachIndexed { index, reference ->
             key(reference.id, reference.baseDataPath) {
                 val state = states[index]
                 val weight = state.layoutWeight(stretchJustify)
-                val child = (if (stretch) Modifier.fillMaxWidth() else Modifier).then(if (weight != null) Modifier.weight(weight) else Modifier)
+                val weighted = if (weight != null) Modifier.weight(weight) else Modifier
                 val keyline = if (state.type() == "Divider") dividerKeyline(scope, states.getOrNull(index - 1), states.getOrNull(index + 1)) else null
                 // A grouped or inset List's rows (catalog-range) are told their place in the group.
                 val segment = segments?.let { ListSegment(index, children.size, it) }
-                CompositionLocalProvider(LocalSurfaceLead provides (lead && index == 0), LocalDividerInset provides keyline, LocalSurfaceViewport provides Dp.Unspecified, LocalListSegment provides segment) {
-                    Draw(state, child)
+                val reach = bodyTop?.let { if (index == 0) EdgeBleed(gutter, it.above, it.safe) else EdgeBleed(gutter, 0.dp, 0.dp) }
+                CompositionLocalProvider(LocalSurfaceLead provides (lead && index == 0), LocalDividerInset provides keyline, LocalSurfaceViewport provides Dp.Unspecified, LocalListSegment provides segment, LocalBodyTop provides null) {
+                    // A stretching column fills only its flexible children's width (the renderer contract's
+                    // `columnStretch`): a child with its own width keeps it, at the start ([stretched]).
+                    Draw(state, (if (stretch) weighted.stretched(StretchAxis.Width, stretchFlexibleOnly) else weighted).edgeBleedMark(reach))
                 }
             }
         }
@@ -199,20 +213,22 @@ private fun A2uiComponentState?.type(): String? = (this as? A2uiComponentState.S
 
 /**
  * Where a Divider between [before] and [after] starts (brief section 5, rule 5): between two list
- * rows, at their text keyline, the gutter plus, under the `orchel` drawers, the row's cell inset
- * (`sys.layout.inset.container`), the
+ * rows, at their text keyline, the gutter plus, under the `orchel` drawers on the gutter, the row's
+ * cell inset (`sys.layout.inset.container`; inside a container a row has none), the
  * leading element and `sys.layout.row.gap` when the rows lead with one; anywhere else null, a
  * full-width rule.
  */
 @Composable
-private fun dividerKeyline(scope: A2uiComponentScope, before: A2uiComponentState?, after: A2uiComponentState?): Dp? {
+internal fun dividerKeyline(scope: A2uiComponentScope, before: A2uiComponentState?, after: A2uiComponentState?): Dp? {
     if (before.type() != "ListItem" || after.type() != "ListItem") return null
     val tokens = LocalOrchelTokens.current
     val gutter = LocalGutter.current
     // Under the `orchel` drawers a row is a cell on the gutter with its own inset, so its text starts
     // past both; under Material's a row bleeds and its text starts on the gutter (design-foundations).
     val material = LocalCatalogPack.current.drawers == CatalogPack.MATERIAL_DRAWERS
-    val inset = if (material) gutter else gutter + tokens.layout.inset.container
+    // Inside a padded Card or Box there is no gutter and an `orchel` row has no inset of its own: its text
+    // starts at the row's own start, past the leading element (catalog-reach fix 3; it sat 12 dp further in).
+    val inset = if (material || gutter <= 0.dp) gutter else gutter + tokens.layout.inset.container
     val leading = (before as A2uiComponentState.Success).component.properties.get(ListItemContract.Leading) ?: return inset
     val leadingType = scope.observeA2uiComponentState(leading).type()
     val size = if (leadingType == "Avatar") tokens.size.avatar.medium else tokens.size.icon.large

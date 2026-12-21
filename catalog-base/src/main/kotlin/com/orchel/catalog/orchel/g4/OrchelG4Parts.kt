@@ -1,5 +1,10 @@
 package com.orchel.catalog.orchel.g4
 
+import com.orchel.catalog.with
+import com.orchel.catalog.glyphLook
+import com.orchel.catalog.surfaceLook
+import com.orchel.catalog.reportLooks
+import com.orchel.catalog.icons.iconRole
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -102,19 +107,22 @@ internal fun OrchelG4IconButton(icon: String, description: String, onClick: () -
  * position, adjust it, or step 10 seconds by accessibility actions), and the time.
  */
 @Composable
-internal fun OrchelMediaControls(playback: Playback, recipe: Recipe, modifier: Modifier = Modifier) {
+internal fun OrchelMediaControls(playback: Playback, recipe: Recipe, modifier: Modifier = Modifier, part: String? = null) {
     val time = recipe.part("controlsTime")
-    val (icon, name) = when (playback.status) {
-        Playback.Status.PLAYING -> "pause" to G4Strings.PAUSE
-        Playback.Status.ENDED -> "replay" to G4Strings.REPLAY
-        else -> "play" to G4Strings.PLAY
+    val (icon, name) = when (playback.face) {
+        Playback.Status.PLAYING -> iconRole("pause") to playback.action
+        Playback.Status.ENDED -> iconRole("play") to playback.action
+        else -> iconRole("play") to playback.action
     }
     androidx.compose.foundation.layout.Row(
         modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(time.gap),
     ) {
-        OrchelG4IconButton(icon, name, playback::toggle, recipe, "controlsPlay", enabled = playback.enabled, disabledAlpha = recipe.part("controlsDisabled").opacity ?: 1f)
+        // Reported as the anatomy's [part] when the controls are one of the component's parts (a Video's `controls`).
+        val play = recipe.part("controlsPlay")
+        val looks = if (part == null) Modifier else Modifier.reportLooks { listOf(play.surfaceLook(part, inset = true).with(play.glyphLook(part, icon))) }
+        OrchelG4IconButton(icon, name, playback::toggle, recipe, "controlsPlay", modifier = looks, enabled = playback.enabled, disabledAlpha = recipe.part("controlsDisabled").opacity ?: 1f)
         SeekTrack(playback, recipe, Modifier.weight(1f))
         OrchelG4Text("${G4Strings.time(playback.positionMs)} / ${G4Strings.time(playback.durationMs)}", time.type, time.content)
     }

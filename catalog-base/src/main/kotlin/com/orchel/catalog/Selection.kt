@@ -32,6 +32,18 @@ fun NavigationSelection?.selects(action: Map<String, Any?>?): Boolean {
  */
 val LocalShownRoute = compositionLocalOf<String?> { null }
 
+/**
+ * The routes whose controls are not drawn (screen-availability): the routes of the active flow that
+ * are off and not yet released, as the shell's controller judges them. A `Button`, `SplitButton` or
+ * `Chip`, and an item of a `NavigationBar`, `NavigationDrawer`, `Menu` or `ActionSheet`, whose action
+ * navigates to one is left out; any other component is drawn without that action; a bar or drawer
+ * left under its minimum of items is not drawn. Empty where no shell says otherwise.
+ */
+val LocalHiddenRoutes = compositionLocalOf<Set<String>> { emptySet() }
+
+/** Whether [action] (written or bound) navigates to one of these routes. */
+fun Set<String>.hides(action: Map<String, Any?>?): Boolean = isNotEmpty() && navigatedRoute(action) in this
+
 /** The route a component's bound [action] navigates to: the base profile's `flow.navigate` with a literal route; null for any other action. */
 fun navigatedRoute(action: Map<String, Any?>?): String? {
     val event = action?.get("event") as? Map<*, *> ?: return null

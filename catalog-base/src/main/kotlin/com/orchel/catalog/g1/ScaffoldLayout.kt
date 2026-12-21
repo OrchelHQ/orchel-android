@@ -47,7 +47,9 @@ import androidx.compose.ui.semantics.scrollBy
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.takeOrElse
 import com.orchel.catalog.PartStyle
+import com.orchel.catalog.RendererDefaults
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -87,6 +89,12 @@ val LocalNavigationPlacement = compositionLocalOf { NavigationPlacement.BAR }
  * draws its own colour under it, with its items above it. Zero anywhere else.
  */
 val LocalNavigationInset = compositionLocalOf { 0.dp }
+
+/**
+ * looked-controls: the status bar's clearance a looked TopAppBar as a Scaffold's `top` takes inside
+ * its own fill, so its ground runs up under the status bar; 0 anywhere else.
+ */
+val LocalTopBarInset = compositionLocalOf { 0.dp }
 
 /** The navigation rail's width (Material's navigation rail, 80 dp); the Studio's preview draws the same. */
 val NavigationRailWidth: Dp = 80.dp
@@ -153,6 +161,8 @@ fun Modifier.surfaceScroll(state: ScrollState, scope: CoroutineScope): Modifier 
  * its content ending with [float] of room (the `Scaffold` recipe's `bodyClearance`) above the safe
  * area. A floating bar and a sticky [bottom] never show together: with a [bottom], it is the bottom.
  *
+ * A [body] that is a Column ([ScaffoldBare.column]) is at least as tall as the room it has ([BodySlot]).
+ *
  * What the bars and the keyboard cover is measured against where this slot actually ends, so a host
  * that has already lifted it by its own bar is not lifted twice. In a host that gives it no bounded
  * height, the parts stack and the host's scrolling serves them.
@@ -179,6 +189,7 @@ fun ScaffoldLayout(
     top: (@Composable (Modifier) -> Unit)? = null,
     fab: (@Composable (Modifier) -> Unit)? = null,
     floatingStyle: PartStyle? = null,
+    bare: ScaffoldBare = ScaffoldBare.NONE,
 ) {
     var floatingHeight by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
@@ -191,15 +202,19 @@ fun ScaffoldLayout(
     val scroll = LocalSurfaceScroll.current ?: rememberScrollState()
     val scope = rememberCoroutineScope()
     val width = currentWidthClass()
+    // census-batch-2: a looked bar becomes its rail where the pack's own bar does (medium and wider), one
+    // rail at every wide width, its width the look's; it never floats.
     val rail = navigation != null && width != SizeClass.COMPACT
-    val wide = rail && width == SizeClass.EXPANDED
+    val wide = rail && width == SizeClass.EXPANDED && !bare.navigation
     val compactBar = navigation != null && !rail
-    val floating = compactBar && float > 0.dp // layout: a recipe clearance above 0 is a floating bar
+    val floating = compactBar && !bare.navigation && float > 0.dp // layout: a recipe clearance above 0 is a floating bar
     // A sticky bottom replaces the floating bar (brief section 5, rule 4): never both.
     val bar = compactBar && !(floating && bottom != null)
     // At medium and expanded, the content is the pack's content width at most (with its gutters), centred beside the rail (design-foundations).
     val content = Modifier.widthIn(max = bodyMaxWidth()).fillMaxWidth()
     val gutter = screenGutter()
+    // With no `top`, the status bar's clearance is the body's own (catalog-reach): its first child may reach behind it.
+    val topClear = if (top == null) LocalScaffoldTopClear.current else 0.dp
     // What it keeps pinned at its foot, for a host that lays a bar over it (U22): the slot's foot less the body's.
     val pinned = LocalPinnedBottom.current
     val edges = remember { IntArray(2) { Int.MIN_VALUE } } // the slot's foot and the body's, in the window
@@ -226,12 +241,18 @@ fun ScaffoldLayout(
             if (rail) {
                 CompositionLocalProvider(LocalNavigationPlacement provides if (wide) NavigationPlacement.WIDE_RAIL else NavigationPlacement.RAIL) {
                     val railWidth = if (wide) WideNavigationRailWidth else NavigationRailWidth
-                    navigation!!(Modifier.width(railWidth).then(if (bounded) Modifier.fillMaxHeight() else Modifier).testTag(ScaffoldTags.RAIL))
+                    // A looked rail takes its look's width (`rail.width`, 80 absent).
+                    navigation!!((if (bare.navigation) Modifier else Modifier.width(railWidth)).then(if (bounded) Modifier.fillMaxHeight() else Modifier).padding(top = if (bare.top) LocalScaffoldTopClear.current else topClear).testTag(ScaffoldTags.RAIL))
                 }
             }
             Column(Modifier.weight(1f).then(if (bounded) Modifier.fillMaxHeight() else Modifier)) {
                 // Drawn after the body, so a bar's shadow falls over what scrolls below it (orchel-drawer-fidelity).
-                if (top != null) Box(Modifier.zIndex(1f)) { top(Modifier.fillMaxWidth().testTag(ScaffoldTags.TOP)) }
+                if (top != null) {
+                    // looked-controls: a looked top takes the status bar's clearance under its own fill.
+                    CompositionLocalProvider(LocalTopBarInset provides if (bare.top) LocalScaffoldTopClear.current else 0.dp) {
+                        Box(Modifier.zIndex(1f)) { top(Modifier.fillMaxWidth().testTag(ScaffoldTags.TOP)) }
+                    }
+                }
                 val button: @Composable BoxScope.(Dp) -> Unit = { above ->
                     if (fab != null && floatingStyle != null) {
                         Box(
@@ -243,29 +264,29 @@ fun ScaffoldLayout(
                     }
                 }
                 if (!bounded) {
-                    Centred(content, Modifier.fillMaxWidth().testTag(ScaffoldTags.BODY), body)
+                    Centred(content, Modifier.fillMaxWidth().testTag(ScaffoldTags.BODY), body, top = topClear, bare = bare.body)
                     if (fab != null && floatingStyle != null) Box(Modifier.fillMaxWidth()) { button(0.dp) }
-                    if (bottom != null) surface(Modifier.fillMaxWidth().testTag(ScaffoldTags.BOTTOM)) { BottomContent(style, gutter, 0.dp, Dp.Unspecified, content, bottom) }
+                    if (bottom != null) Bottom(bare.bottom, surface) { BottomContent(style, gutter, 0.dp, Dp.Unspecified, content, bottom, bare.bottom) }
                     if (bar) Bar(navigation!!, 0.dp)
                     return@Column
                 }
                 if (bar && floating) {
                     // The body runs to the slot's foot under the floating bar, its content ending clear of it.
-                    Box(Modifier.weight(1f).fillMaxWidth()) {
-                        Centred(content, Modifier.fillMaxSize().testTag(ScaffoldTags.BODY).surfaceScroll(scroll, scope), body, end = float + clear + floatingRoom)
+                    BodySlot(bare.column, above = topClear, below = float + clear + floatingRoom, Modifier.weight(1f).fillMaxWidth()) {
+                        Centred(content, Modifier.fillMaxSize().testTag(ScaffoldTags.BODY).surfaceScroll(scroll, scope), body, end = float + clear + floatingRoom, top = topClear, bare = bare.body)
                         Box(Modifier.align(Alignment.BottomCenter).then(barTop)) { Bar(navigation!!, clear) }
                         button(float + clear)
                     }
                     return@Column
                 }
-                Box(Modifier.weight(1f).fillMaxWidth()) {
-                    Centred(content, Modifier.fillMaxSize().testTag(ScaffoldTags.BODY).then(bodyEnd).surfaceScroll(scroll, scope), body, end = floatingRoom)
+                BodySlot(bare.column, above = topClear, below = floatingRoom, Modifier.weight(1f).fillMaxWidth()) {
+                    Centred(content, Modifier.fillMaxSize().testTag(ScaffoldTags.BODY).then(bodyEnd).surfaceScroll(scroll, scope), body, end = floatingRoom, top = topClear, bare = bare.body)
                     button(0.dp)
                 }
                 // The bottom keeps clear of the bars unless the bar below it does.
                 val bottomClear = if (bar) 0.dp else clear
                 when {
-                    bottom != null -> surface(Modifier.fillMaxWidth().testTag(ScaffoldTags.BOTTOM)) { BottomContent(style, gutter, bottomClear, most, content, bottom) }
+                    bottom != null -> Bottom(bare.bottom, surface) { BottomContent(style, gutter, bottomClear, most, content, bottom, bare.bottom) }
                     !bar -> Spacer(Modifier.height(clear))
                 }
                 if (bar) Bar(navigation!!, clear)
@@ -276,14 +297,71 @@ fun ScaffoldLayout(
 }
 
 /**
- * [body] in [modifier]'s box, its content [content]-wide and centred, inset by the surface's gutter
- * (design-foundations), which its rows and other bleeding components reach through, and ending with
- * [end] of room (a floating bar's clearance).
+ * The room the body scrolls in (design-run-fixes, the renderer contract's `bodyColumnMinHeight`). A body
+ * that is a [column] is told its height ([LocalSurfaceViewport]), less the room the body keeps [above] and
+ * [below] its content, as a root Column is told the viewport's: it is at least that tall, so its `justify`
+ * and a growing child place its children in the slot, and longer content still scrolls. Any other body
+ * hugs what it holds.
  */
 @Composable
-private fun Centred(content: Modifier, modifier: Modifier, body: @Composable (Modifier) -> Unit, end: Dp = 0.dp) {
+private fun BodySlot(column: Boolean, above: Dp, below: Dp, modifier: Modifier, content: @Composable BoxScope.() -> Unit) {
+    if (!column || RendererDefaults.Frame.bodyColumnMinHeight != "slot") {
+        Box(modifier, content = content)
+        return
+    }
+    BoxWithConstraints(modifier) {
+        // In whole px, as the padding round the body takes them, so the content never passes the slot by a rounding.
+        val least = with(LocalDensity.current) { (constraints.maxHeight - above.roundToPx() - below.roundToPx()).coerceAtLeast(0).toDp() }
+        CompositionLocalProvider(LocalSurfaceViewport provides least) { content() }
+    }
+}
+
+/**
+ * [body] in [modifier]'s box, its content [content]-wide and centred, inset by the surface's gutter
+ * (design-foundations), which its rows and other bleeding components reach through, and ending with
+ * [end] of room (a floating bar's clearance). [top] is the status bar's clearance when the Scaffold has
+ * no `top` (catalog-reach), taken inside the scroll so the body's top Column's first child can reach
+ * behind it ([BodyTop]).
+ */
+@Composable
+private fun Centred(content: Modifier, modifier: Modifier, body: @Composable (Modifier) -> Unit, end: Dp = 0.dp, top: Dp = 0.dp, bare: Boolean = false) {
+    if (bare) {
+        // sdk-style: a styled body is laid bare, at the slot's full width with no gutter and no content-width cap; it still scrolls.
+        Box(modifier) {
+            CompositionLocalProvider(LocalBodyTop provides BodyTop(top, top)) {
+                Box(Modifier.fillMaxWidth().testTag(ScaffoldTags.CONTENT).padding(top = top, bottom = end)) { NoGutter { body(Modifier) } }
+            }
+        }
+        return
+    }
     Box(modifier, contentAlignment = Alignment.TopCenter) {
-        GutterInset { inset -> Box(content.testTag(ScaffoldTags.CONTENT).then(inset).padding(bottom = end)) { body(Modifier.fillMaxWidth()) } }
+        GutterInset { inset ->
+            CompositionLocalProvider(LocalBodyTop provides BodyTop(top, top)) {
+                Box(content.testTag(ScaffoldTags.CONTENT).then(inset).padding(top = top, bottom = end)) { body(Modifier.fillMaxWidth()) }
+            }
+        }
+    }
+}
+
+/** The bottom in the recipe's [surface], or bare (a styled bottom: no recipe fill or shadow). */
+@Composable
+private fun Bottom(bare: Boolean, surface: @Composable (Modifier, @Composable () -> Unit) -> Unit, content: @Composable () -> Unit) {
+    val modifier = Modifier.fillMaxWidth().testTag(ScaffoldTags.BOTTOM)
+    if (bare) Box(modifier) { content() } else surface(modifier, content)
+}
+
+/**
+ * sdk-style: which of a Scaffold's parts draw their own look and are laid bare: a styled [body] (no
+ * gutter, no content-width cap), a styled [bottom] (no recipe fill, shadow or padding) and a looked
+ * [navigation] bar (at the foot at compact width, its rail where the pack's own bar becomes one,
+ * census-batch-2); looked-controls adds a looked [top] bar, whose
+ * fill runs up under the status bar ([LocalTopBarInset]). [column] (design-run-fixes): the body is a
+ * Column, the pack's or styled, so it takes its slot's height at least ([BodySlot]).
+ */
+@androidx.compose.runtime.Immutable
+data class ScaffoldBare(val body: Boolean, val bottom: Boolean, val navigation: Boolean, val top: Boolean = false, val column: Boolean = false) {
+    companion object {
+        val NONE = ScaffoldBare(false, false, false, false)
     }
 }
 
@@ -297,14 +375,21 @@ private fun Bar(navigation: @Composable (Modifier) -> Unit, clear: Dp) {
 
 /**
  * The bottom's content above [clear], scrolling past [most] when that is given, [content]-wide and
- * centred: outside the gutter, its content aligned to it ([gutter] at the sides, the recipe's
- * `paddingY` above and below).
+ * centred: outside the gutter, its content aligned to it (the recipe's `paddingX` at the sides, widened
+ * as [gutter] widens past the compact gutter, and its `paddingY` above and below).
  */
 @Composable
-private fun BottomContent(style: PartStyle, gutter: Dp, clear: Dp, most: Dp, content: Modifier, bottom: @Composable (Modifier) -> Unit) {
+private fun BottomContent(style: PartStyle, gutter: Dp, clear: Dp, most: Dp, content: Modifier, bottom: @Composable (Modifier) -> Unit, bare: Boolean = false) {
     val capped = if (most == Dp.Unspecified) Modifier else Modifier.heightIn(max = most).verticalScroll(rememberScrollState())
+    if (bare) {
+        // sdk-style: a styled bottom at the slot's full width with no recipe padding; its own style draws its fill and space.
+        Box(Modifier.fillMaxWidth().padding(bottom = clear).then(capped)) { NoGutter { bottom(Modifier) } }
+        return
+    }
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-        Box(content.padding(bottom = clear).then(capped).padding(horizontal = gutter, vertical = style.paddingY)) {
+        // The recipe's `paddingX` at the sides (the gutter in the shipped packs), widened as the gutter widens.
+        val sides = style.paddingX.takeOrElse { gutter } + (gutter - LocalOrchelTokens.current.layout.gutter).coerceAtLeast(0.dp) // layout: the gutter's arithmetic, no size of its own
+        Box(content.padding(bottom = clear).then(capped).padding(horizontal = sides, vertical = style.paddingY)) {
             NoGutter { bottom(Modifier.fillMaxWidth()) }
         }
     }

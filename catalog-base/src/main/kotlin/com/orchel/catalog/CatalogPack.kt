@@ -16,6 +16,8 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.LineHeightStyle
@@ -56,10 +58,34 @@ abstract class CatalogPack {
      */
     private val textBase: TextStyle by lazy { if (material) Typography().bodyLarge else ORCHEL_TEXT_BASE }
 
-    open val tokens: OrchelTokens by lazy { tokensOf(resolved, textBase) }
+    /**
+     * What the pack's text styles are built into: its tokens, its recipes and Material's typography,
+     * built again when [NaturalLineHeights] learns a font's height ([Theme] primes the pack's fonts),
+     * so a project's, a host's or a device family holds its line height as a carried one does.
+     */
+    private class Texts(val generation: Int, val tokens: OrchelTokens, val light: RecipeBook, val dark: RecipeBook) {
+        val typography: Typography by lazy { tokens.wire.toMaterial() }
+    }
 
-    private val lightRecipes by lazy { RecipeBook(resolved, tokens.opacity, dark = false, textBase) }
-    private val darkRecipes by lazy { RecipeBook(resolved, tokens.opacity, dark = true, textBase) }
+    @Volatile private var texts: Texts? = null
+
+    private fun texts(): Texts {
+        val generation = NaturalLineHeights.generation
+        texts?.takeIf { it.generation == generation }?.let { return it }
+        val tokens = tokensOf(resolved, textBase)
+        return Texts(generation, tokens, RecipeBook(resolved, tokens.opacity, dark = false, textBase), RecipeBook(resolved, tokens.opacity, dark = true, textBase))
+            .also { texts = it }
+    }
+
+    open val tokens: OrchelTokens get() = texts().tokens
+
+    private val lightRecipes get() = texts().light
+    private val darkRecipes get() = texts().dark
+
+    /** The font lists the pack's type scale names, which [Theme] primes. */
+    private val fontLists: Set<List<String>> by lazy {
+        resolved.sys.type.values.flatMap { step -> listOfNotNull(step.regular, step.emphasized, step.bold) }.map { it.fontFamily }.toSet()
+    }
 
     /** The pack's recipes in an appearance; [Theme] provides them as [LocalRecipes]. */
     fun recipes(dark: Boolean): RecipeBook = if (dark) darkRecipes else lightRecipes
@@ -80,6 +106,18 @@ abstract class CatalogPack {
     internal fun component(name: String): A2uiComponent = byName.getValue(name)
 
     /**
+     * How this pack frames an app's own [component] (native-components): as it is, by default, since an
+     * own component has one drawer that reads the pack through its recipes. A preview pack may wrap it,
+     * as it wraps its own components (the render worker names each drawn component in its map).
+     */
+    open fun own(component: A2uiComponent): A2uiComponent = component
+
+    private val owned = java.util.concurrent.ConcurrentHashMap<String, A2uiComponent>()
+
+    /** [own] of [component], made once per pack. */
+    internal fun ownComponent(component: A2uiComponent): A2uiComponent = owned.getOrPut(component.name) { own(component) }
+
+    /**
      * The contract parts each component's implementation draws, by component name (the anatomy's
      * part names in `catalog.json`'s `metadata.extensions.orchel_contract`). The parity test requires every required
      * part of every contract here, except for placeholders outside the group it holds strictly.
@@ -93,7 +131,7 @@ abstract class CatalogPack {
 
     private val lightScheme: ColorScheme by lazy { tokens.light.toMaterial(dark = false) }
     private val darkScheme: ColorScheme by lazy { tokens.dark.toMaterial(dark = true) }
-    private val typography: Typography by lazy { tokens.wire.toMaterial() }
+    private val typography: Typography get() = texts().typography
 
     @OptIn(ExperimentalMaterial3ExpressiveApi::class)
     private val motionScheme: MotionScheme by lazy { PackMotionScheme(tokens.motion) }
@@ -122,6 +160,10 @@ abstract class CatalogPack {
     @OptIn(ExperimentalMaterial3ExpressiveApi::class)
     @Composable
     fun Theme(darkTheme: Boolean = LocalOrchelDark.current ?: isSystemInDarkTheme(), content: @Composable () -> Unit) {
+        // The pack's fonts that only a context finds (a project's, a host's, a device's), measured once,
+        // before its text styles are read (pack-parity).
+        val context = LocalContext.current
+        remember(this, context) { NaturalLineHeights.prime(context, fontLists) }
         CompositionLocalProvider(
             LocalCatalogPack provides this,
             LocalOrchelDark provides darkTheme,
@@ -217,9 +259,11 @@ private class PackMotionScheme(private val motion: OrchelMotion) : MotionScheme 
 /**
  * Material's scheme in the pack's colours, each Material role from the role that replaced it (the
  * brief's "Was" column): `primary` is `brand.fill`, `secondary` `surface.inverse`, `surfaceVariant`
- * `surface.weak`, `outline` `border.control`, `outlineVariant` `border.soft`. Material's others (the
- * tonal surfaces its sheets, menus and pickers read, the fixed roles) are derived from those, so no
- * Material default shows through a brand.
+ * `surface.weak`, `outline` `border.control`. `outlineVariant` is `border.divider`: Material draws its
+ * dividers, a tab row's rule and an outlined card's edge in it, decorative hairlines that the brief
+ * gives `border.divider` (renderer-parity: Material 3's divider is the light `outlineVariant`, not a
+ * control's 3:1 edge). Material's others (the tonal surfaces its sheets, menus and pickers read, the
+ * fixed roles) are derived from those, so no Material default shows through a brand.
  */
 private fun OrchelColors.toMaterial(dark: Boolean): ColorScheme {
     val primary = brand.fill
@@ -232,7 +276,7 @@ private fun OrchelColors.toMaterial(dark: Boolean): ColorScheme {
         primary = primary, onPrimary = onPrimary, primaryContainer = primaryContainer, onPrimaryContainer = onPrimaryContainer,
         secondary = surface.inverse, onSecondary = text.onInverse, background = surface.page, onBackground = text.strong,
         surface = base, onSurface = text.strong, surfaceVariant = weak, onSurfaceVariant = text.sub,
-        outline = border.control, outlineVariant = border.soft, error = status.error.fill, onError = status.error.onFill,
+        outline = border.control, outlineVariant = border.divider, error = status.error.fill, onError = status.error.onFill,
         secondaryContainer = primaryContainer, onSecondaryContainer = onPrimaryContainer,
         tertiary = surface.inverse, onTertiary = text.onInverse, tertiaryContainer = primaryContainer, onTertiaryContainer = onPrimaryContainer,
         errorContainer = status.error.container, onErrorContainer = status.error.onContainer,

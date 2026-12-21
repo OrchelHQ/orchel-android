@@ -1,5 +1,16 @@
 package com.orchel.catalog.material.g3
 
+import com.orchel.catalog.material.materialTextLook
+import com.orchel.catalog.material.materialPanelLook
+import com.orchel.catalog.ref
+import com.orchel.catalog.with
+import com.orchel.catalog.PartLook
+import com.orchel.catalog.surfaceLook
+import com.orchel.catalog.glyphLook
+import com.orchel.catalog.textLook
+import com.orchel.catalog.reportLooks
+import com.orchel.catalog.icons.iconRole
+import com.orchel.catalog.overlay.overlayPanel
 import androidx.a2ui.compose.runtime.A2uiComponentProperties
 import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.a2ui.compose.ui.A2uiComponent
@@ -82,28 +93,30 @@ internal object MaterialModal : A2uiComponent {
                 val content = recipe.part("content")
                 // Material's modal side sheet: the large shape on its leading corners only, as tall as the window.
                 Surface(
-                    Modifier.fillMaxHeight().widthIn(max = sheet.width).fillMaxWidth(),
+                    Modifier.fillMaxHeight().widthIn(max = sheet.width).fillMaxWidth().overlayPanel().reportLooks {
+                        listOf(container.surfaceLook("container", shadowed = false).with(PartLook("container", radius = sheet.radius.takeIf { it.value > 0f }, source = sheet.ref("radius")?.let { mapOf("radius" to it) }.orEmpty())))
+                    },
                     shape = RoundedCornerShape(topStart = sheet.corner, bottomStart = sheet.corner, topEnd = ZeroCornerSize, bottomEnd = ZeroCornerSize),
                     color = container.background,
                 ) {
                     Column(Modifier.padding(start = container.paddingX, end = recipe.part("containerClose").paddingX, top = container.paddingY, bottom = container.paddingY)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            if (title != null) Text(title, Modifier.weight(1f).semantics { heading() }, style = titleStyle.text) else Box(Modifier.weight(1f))
-                            CatalogIconButton("close", G3Strings.CLOSE, close)
+                            if (title != null) Text(title, Modifier.weight(1f).semantics { heading() }.reportLooks { listOf(titleStyle.textLook("title")) }, style = titleStyle.text) else Box(Modifier.weight(1f))
+                            CatalogIconButton(iconRole("close"), G3Strings.CLOSE, close, Modifier.reportLooks { listOf(container.glyphLook("close", iconRole("close"), ink = null)) })
                         }
-                        Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(end = content.paddingX, top = content.paddingY)) { G3Child(contentId) }
+                        Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).reportLooks { listOf(content.surfaceLook("content")) }.padding(end = content.paddingX, top = content.paddingY)) { G3Child(contentId) }
                     }
                 }
             } else if (fullScreen) {
                 val titleStyle = recipe.part("titleFullScreen")
                 val content = recipe.part("contentFullScreen")
-                Surface(Modifier.fillMaxSize(), color = container.background) {
+                Surface(Modifier.fillMaxSize().overlayPanel().reportLooks { listOf(container.surfaceLook("container", shadowed = false)) }, color = container.background) {
                     Column(Modifier.safeDrawingPadding()) {
                         Row(Modifier.fillMaxWidth().padding(horizontal = titleStyle.paddingX, vertical = titleStyle.paddingY), verticalAlignment = Alignment.CenterVertically) {
-                            CatalogIconButton("close", G3Strings.CLOSE, close)
-                            if (title != null) Text(title, Modifier.weight(1f).semantics { heading() }, style = titleStyle.text)
+                            CatalogIconButton(iconRole("close"), G3Strings.CLOSE, close, Modifier.reportLooks { listOf(container.glyphLook("close", iconRole("close"), ink = null)) })
+                            if (title != null) Text(title, Modifier.weight(1f).semantics { heading() }.reportLooks { listOf(titleStyle.textLook("title")) }, style = titleStyle.text)
                         }
-                        Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = content.paddingX, vertical = content.paddingY)) { G3Child(contentId) }
+                        Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).reportLooks { listOf(content.surfaceLook("content", inset = true)) }.padding(horizontal = content.paddingX, vertical = content.paddingY)) { G3Child(contentId) }
                     }
                 }
             } else {
@@ -112,7 +125,10 @@ internal object MaterialModal : A2uiComponent {
                 val titleStyle = recipe.part("title")
                 val content = recipe.part("content")
                 Surface(
-                    Modifier.padding(horizontal = outer.paddingX, vertical = outer.paddingY).widthIn(min = container.minWidth, max = container.width),
+                    // Its inset is uneven (the close button takes the top and end corner), so, as on the `orchel` pack, the panel reports no padding.
+                    Modifier.padding(horizontal = outer.paddingX, vertical = outer.paddingY).widthIn(min = container.minWidth, max = container.width).overlayPanel().reportLooks {
+                        listOf(materialPanelLook("container", container, AlertDialogDefaults.shape))
+                    },
                     shape = AlertDialogDefaults.shape,
                     color = container.background,
                 ) {
@@ -120,13 +136,13 @@ internal object MaterialModal : A2uiComponent {
                     Column(Modifier.padding(start = container.paddingX, end = corner.paddingX, top = corner.paddingY, bottom = container.paddingY)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             if (title != null) {
-                                Text(title, Modifier.weight(1f).semantics { heading() }, style = titleStyle.text)
+                                Text(title, Modifier.weight(1f).semantics { heading() }.reportLooks { listOf(titleStyle.textLook("title")) }, style = titleStyle.text)
                             } else {
                                 Box(Modifier.weight(1f))
                             }
-                            CatalogIconButton("close", G3Strings.CLOSE, close)
+                            CatalogIconButton(iconRole("close"), G3Strings.CLOSE, close, Modifier.reportLooks { listOf(container.glyphLook("close", iconRole("close"), ink = null)) })
                         }
-                        Box(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(end = content.paddingX, top = content.paddingY)) { G3Child(contentId) }
+                        Box(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).reportLooks { listOf(content.surfaceLook("content")) }.padding(end = content.paddingX, top = content.paddingY)) { G3Child(contentId) }
                     }
                 }
             }

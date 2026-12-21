@@ -1,5 +1,17 @@
 package com.orchel.catalog.g2
 
+import com.orchel.catalog.style.LookButtonGroup
+import com.orchel.catalog.style.LookButton
+import com.orchel.catalog.style.LookCheckBox
+import com.orchel.catalog.style.LookChip
+import com.orchel.catalog.style.LookSlider
+import com.orchel.catalog.style.LookChoicePicker
+import com.orchel.catalog.style.LookStepper
+import com.orchel.catalog.style.LookRating
+import com.orchel.catalog.style.LookSwitch
+import com.orchel.catalog.style.LookTextField
+import com.orchel.catalog.style.lookObject
+import com.orchel.catalog.style.lookOpacity
 import androidx.a2ui.compose.runtime.A2uiComponentProperties
 import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.a2ui.compose.runtime.A2uiComponentState
@@ -24,6 +36,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.focus.onFocusEvent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -45,6 +58,8 @@ import com.orchel.core.media.MediaPolicy
 import com.orchel.core.media.MediaRef
 import com.orchel.core.media.MediaSource
 import com.orchel.core.profile.BaseProfile
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.disabled
 
 /*
  * Group G2 (actions and inputs) of catalog-base-components: what each component's properties are
@@ -59,10 +74,8 @@ import com.orchel.core.profile.BaseProfile
 internal object G2Properties {
     val weight = A2uiBasicCatalogV1.WeightProperty
 
-    /** The catalog's `$defs.IconName`, in order. */
-    private val iconNames: List<String> = BaseProfile.iconNames.toList()
-
-    fun icon() = A2uiProperty.stringEnum("icon", iconNames, false, "A catalog icon name.")
+    /** An icon of the project's set, by its own name (base@13): any name in the sets' form; the release carries its drawing. */
+    fun icon() = A2uiProperty.string("icon", false, "An icon of the project's set.")
 
     fun literal(key: String, required: Boolean, description: String) = A2uiProperty.string(key, required, description)
 
@@ -99,14 +112,93 @@ internal object G2Properties {
 val LocalControlLabel = androidx.compose.runtime.compositionLocalOf<androidx.compose.ui.text.TextStyle?> { null }
 
 /**
+ * census-batch-4: false inside a disabled container (a ListItem with `enabled` not true): every control it
+ * holds is then disabled too, whatever its own `enabled` says ([takesInput]).
+ */
+val LocalHeldEnabled = androidx.compose.runtime.compositionLocalOf { true }
+
+/**
+ * Whether a control takes input: its own [enabled] (absent, enabled; anything but true disables it) and
+ * no disabled container around it ([LocalHeldEnabled]: a disabled ListItem disables what it holds, as
+ * SwiftUI's `disabled` does a row's controls). Every control's `enabled` is read through this.
+ */
+@Composable
+fun <T : Any> A2uiComponentScope.takesInput(properties: A2uiComponentProperties, enabled: androidx.a2ui.compose.runtime.DynamicA2uiProperty<T>): Boolean =
+    LocalHeldEnabled.current && (!properties.contains(enabled) || properties.bind(enabled) == true)
+
+/**
  * A child component by its state: drawn once it is ready; nothing while it loads or if it failed.
  * With [label], a Text child is drawn in that style ([LocalControlLabel]).
  */
 @Composable
-fun ChildContent(state: A2uiComponentState, modifier: Modifier = Modifier, label: androidx.compose.ui.text.TextStyle? = null) {
+fun ChildContent(state: A2uiComponentState, modifier: Modifier = Modifier, label: androidx.compose.ui.text.TextStyle? = null, oneLine: Boolean = false) {
     if (state !is A2uiComponentState.Success) return
     if (label == null) A2uiComponent(state.component, modifier)
-    else androidx.compose.runtime.CompositionLocalProvider(LocalControlLabel provides label) { A2uiComponent(state.component, modifier) }
+    else androidx.compose.runtime.CompositionLocalProvider(LocalControlLabel provides label, LocalControlOneLine provides oneLine) { A2uiComponent(state.component, modifier) }
+}
+
+/**
+ * Whether the control label drawn here stays on one line (catalog-reach, fix 2: a Button's), ending in
+ * an ellipsis once its control's sides have shrunk as far as they go ([shrinkingSides]); its accessible
+ * name stays whole.
+ */
+val LocalControlOneLine = androidx.compose.runtime.compositionLocalOf { false }
+
+/**
+ * Side padding of [start] and [end] round this content that gives way when the content is narrower than
+ * it would like (catalog-reach, fix 2: a Button in a row of weighted buttons): both sides shrink alike,
+ * to [min] at the least (the pack's `sys.space.100`), before the content is measured narrower than its
+ * own width, where a one-line label ends in an ellipsis. With room, it is the padding as given.
+ */
+fun Modifier.shrinkingSides(start: androidx.compose.ui.unit.Dp, end: androidx.compose.ui.unit.Dp, min: androidx.compose.ui.unit.Dp): Modifier =
+    this.then(
+        androidx.compose.ui.Modifier.layout { measurable, constraints ->
+            val startPx = start.roundToPx()
+            val endPx = end.roundToPx()
+            val full = startPx + endPx
+            val wanted = measurable.maxIntrinsicWidth(if (constraints.hasBoundedHeight) constraints.maxHeight else androidx.compose.ui.unit.Constraints.Infinity)
+            val least = kotlin.math.min(full, min.roundToPx() * 2)
+            val sides = if (constraints.hasBoundedWidth) (constraints.maxWidth - wanted).coerceIn(least, full) else full
+            // Each side keeps its share of the padding as it shrinks.
+            val before = if (full == 0) 0 else sides * startPx / full
+            // Never wider than the content would like, so a label that fits is measured whole; narrower only when the room is.
+            val innerMax = if (constraints.hasBoundedWidth) (constraints.maxWidth - sides).coerceAtLeast(0) else wanted
+            val inner = constraints.copy(minWidth = (constraints.minWidth - sides).coerceIn(0, innerMax), maxWidth = innerMax)
+            val placeable = measurable.measure(inner)
+            val width = (placeable.width + sides).coerceIn(constraints.minWidth, constraints.maxWidth)
+            layout(width, placeable.height) { placeable.placeRelative(before + (width - sides - placeable.width) / 2, 0) }
+        },
+    )
+
+/** A control's colours on a toned surface (catalog-reach, fix 1): its [fill] and its label's and icon's [content], from tone [tone]. */
+class ControlColors(val fill: androidx.compose.ui.graphics.Color, val content: androidx.compose.ui.graphics.Color, val tone: String, val inverted: Boolean = false)
+
+/**
+ * The colours a control drawn here takes from the toned surface round it (catalog-reach, fix 1): on a
+ * Box, Card, Row or Column whose tone is neither `default` nor `weak` and names a control, the tone's
+ * `control` and `controlContent`; null elsewhere, and the control keeps its recipe's.
+ */
+@Composable
+@androidx.compose.runtime.ReadOnlyComposable
+fun controlColors(): ControlColors? {
+    val tone = com.orchel.catalog.g1.LocalSurfaceTone.current?.takeIf { it.givesControls } ?: return null
+    return ControlColors(tone.control!!, tone.controlContent!!, tone.name!!)
+}
+
+/**
+ * The colours this button takes on the toned surface round it (catalog-reach, fix 1): a `weak`,
+ * `outline` or `elevated` button takes [controlColors]; a `filled` brand button on the `brand` tone draws
+ * inverted (the tone's content as its fill, its fill as the label), so it stays visible. Null otherwise,
+ * and for a disabled button, which keeps its recipe's disabled look.
+ */
+@Composable
+@androidx.compose.runtime.ReadOnlyComposable
+fun ButtonModel.tonedColors(): ControlColors? {
+    if (!enabled) return null
+    val tone = com.orchel.catalog.g1.LocalSurfaceTone.current ?: return null
+    if (style == ButtonStyle.FILLED && type == ButtonType.BRAND && tone.name == "brand") return ControlColors(tone.content, tone.fill, "brand", inverted = true)
+    if (style != ButtonStyle.WEAK && style != ButtonStyle.OUTLINE && style != ButtonStyle.ELEVATED) return null
+    return controlColors()
 }
 
 /** The text of a child that is a Text (its literal or bound `text`), in the child's own data context; null otherwise. */
@@ -252,7 +344,7 @@ abstract class ButtonComponent : A2uiComponent {
         val scope = this
         val variant = ButtonVariant.of(properties.get(VARIANT))
         val groupSize = LocalControlSize.current
-        val allowed = !properties.contains(ENABLED) || properties.bind(ENABLED) == true
+        val allowed = takesInput(properties, ENABLED)
         val flagged = properties.contains(BUSY) && properties.bind(BUSY) == true
         val waits = LocalActionWaits.current
         var wait by remember { mutableStateOf<ActionWait?>(null) }
@@ -279,6 +371,10 @@ abstract class ButtonComponent : A2uiComponent {
             iconTrailing = properties.get(ICON_POSITION) == "trailing",
             extended = extended,
         )
+        // census-batch-6: in a looked ButtonGroup, every button says whether it is selected (no divider beside it).
+        com.orchel.catalog.style.LocalButtonGroupFace.current?.let { group -> androidx.compose.runtime.SideEffect { group.report(model.selected == true) } }
+        // sdk-style: a looked Button keeps all its behaviour and takes its whole look from `look`, on every drawer set.
+        properties.lookObject()?.let { return LookButton(model, it, modifier) }
         Draw(model, modifier)
     }
 
@@ -334,6 +430,8 @@ abstract class ButtonGroupComponent : A2uiComponent {
         val connected = properties.get(CONNECTED) ?: false
         val size = ControlSize.of(properties.get(SIZE))?.takeIf { it != ControlSize.LARGE } ?: ControlSize.MEDIUM
         val scope = this
+        // census-batch-6: a looked group draws its look under every drawer set; its buttons keep their own looks.
+        properties.lookObject()?.let { return LookButtonGroup(references, connected, it, modifier) }
         Draw(
             ButtonGroupModel(
                 references.size,
@@ -383,13 +481,19 @@ fun rememberLinkModel(text: String, url: String?): LinkModel {
 abstract class LinkComponent : A2uiComponent {
     final override val name = "Link"
     final override val description = "A link that opens an https URL on an origin the app's link list holds, in the browser."
-    final override val properties = listOf(TEXT, URL, G2Properties.weight)
+    final override val properties = listOf(TEXT, URL, ENABLED, G2Properties.weight)
 
     @Composable
     final override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
         val text = properties.bind(TEXT) ?: return
         val url = properties.get(URL) ?: return
-        Draw(rememberLinkModel(text, url), modifier)
+        val model = rememberLinkModel(text, url)
+        // census-batch-6 `enabled`: false, the link opens nothing and is announced disabled.
+        val enabled = takesInput(properties, ENABLED)
+        properties.lookObject()?.let { return com.orchel.catalog.style.LookLink(model, enabled, it, modifier) }
+        if (enabled) return Draw(model, modifier)
+        // A pack's disabled link: its words as plain text at the pack's disabled opacity, opening nothing.
+        Draw(LinkModel(model.text, null) {}, modifier.semantics { disabled() }.lookOpacity(com.orchel.catalog.LocalOrchelTokens.current.opacity.disabled))
     }
 
     @Composable
@@ -398,6 +502,7 @@ abstract class LinkComponent : A2uiComponent {
     internal companion object {
         val TEXT = A2uiProperty.dynamicString("text", true, "The link text.")
         val URL = G2Properties.literal("url", true, "An https URL on an origin the app's link list holds.")
+        val ENABLED = G2Properties.enabled()
     }
 }
 
@@ -415,6 +520,10 @@ class ChipModel(
     val selected: Boolean?,
     val onClick: (() -> Unit)?,
     val onRemove: (() -> Unit)? = null,
+    /** catalog-reach `dropdown`: a trailing chevron (`expandMore`, the recipe's `chevron`), announced as opening a list. */
+    val dropdown: Boolean = false,
+    /** looked-controls `enabled`: disabled, the chip is drawn and announced disabled and neither it nor its remove takes a press. */
+    val enabled: Boolean = true,
 ) {
     /** The remove button's accessible name ([ChipRemoveContract]): "Remove" and the label. */
     val removeName: String get() = ChipRemoveContract(label, null).removeSemantics().name.orEmpty()
@@ -427,7 +536,7 @@ class ChipModel(
 abstract class ChipComponent : A2uiComponent {
     final override val name = "Chip"
     final override val description = "A compact action or filter."
-    final override val properties = listOf(LABEL, ICON, ACTION, SELECTED, REMOVE, G2Properties.weight)
+    final override val properties = listOf(LABEL, ICON, ACTION, SELECTED, REMOVE, DROPDOWN, ENABLED, G2Properties.weight)
 
     @Composable
     final override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
@@ -435,18 +544,26 @@ abstract class ChipComponent : A2uiComponent {
         // A2UI's action property is required in its own schema: read only when the chip has one.
         val action = if (properties.contains(ACTION)) boundButtonAction(properties) else null
         val toggle = if (properties.contains(SELECTED)) booleanInput(properties, "selected") else null
+        // looked-controls `enabled`: anything but true disables; a disabled chip writes and raises nothing.
+        val enabled = takesInput(properties, ENABLED)
         val current by rememberUpdatedState(action)
+        val live by rememberUpdatedState(enabled)
         val scope = this
         val onClick: (() -> Unit)? = if (action == null && toggle == null) null else {
             {
-                toggle?.let { it.write(!(it.value ?: false)) }
-                current?.let(scope::dispatchAction)
+                if (live) {
+                    toggle?.let { it.write(!(it.value ?: false)) }
+                    current?.let(scope::dispatchAction)
+                }
             }
         }
         val remove = boundAction(properties, REMOVE.key)
         val currentRemove by rememberUpdatedState(remove)
-        val onRemove: (() -> Unit)? = if (remove == null) null else ({ currentRemove?.let(scope::dispatchAction) })
-        Draw(ChipModel(label, properties.get(ICON), toggle?.let { it.value ?: false }, onClick, onRemove), modifier)
+        val onRemove: (() -> Unit)? = if (remove == null) null else ({ if (live) currentRemove?.let(scope::dispatchAction) })
+        val model = ChipModel(label, properties.get(ICON), toggle?.let { it.value ?: false }, onClick, onRemove, properties.get(DROPDOWN) ?: com.orchel.catalog.g1.Defaults.chipDropdown, enabled)
+        // looked-controls: a looked Chip keeps its action, selection, dropdown and remove and takes its whole look from `look`.
+        properties.lookObject()?.let { return LookChip(model, it, modifier) }
+        Draw(model, modifier)
     }
 
     @Composable
@@ -458,6 +575,8 @@ abstract class ChipComponent : A2uiComponent {
         val ACTION = A2uiProperty.action("action", false, "What the chip does when activated.")
         val SELECTED = G2Properties.inputBoolean("selected", false, "A two-way boolean: the chip is a filter chip.")
         val REMOVE = A2uiProperty.action("remove", false, "A trailing close button raising this, not the chip's action.")
+        val DROPDOWN = A2uiProperty.boolean("dropdown", false, "A trailing chevron; the chip is announced as opening a list.")
+        val ENABLED = G2Properties.enabled()
     }
 }
 
@@ -574,11 +693,13 @@ abstract class TextFieldComponent : A2uiComponent {
             suffix = properties.get(SUFFIX)?.takeIf { it.isNotBlank() },
             icon = properties.get(ICON),
             error = if (properties.contains(ERROR)) properties.bind(ERROR)?.takeIf { it.isNotEmpty() } else null,
-            enabled = !properties.contains(ENABLED) || properties.bind(ENABLED) == true,
+            enabled = takesInput(properties, ENABLED),
             readOnly = properties.get(READ_ONLY) == true,
             boxes = boxes,
             onAction = if (action == null) null else ({ current?.let(scope::dispatchAction) }),
         )
+        // sdk-style: a looked TextField (not a box field) keeps its input and takes its whole look from `look`.
+        properties.lookObject()?.takeIf { boxes == null }?.let { return LookTextField(model, it, modifier.staysAboveTheKeyboard()) }
         Draw(model, modifier.staysAboveTheKeyboard())
     }
 
@@ -613,13 +734,13 @@ abstract class TextFieldComponent : A2uiComponent {
  * on to off); with a [description] (core-components) the label is the row's title and the description
  * a line under it, and the whole row toggles.
  */
-class CheckBoxModel(val label: String, val state: ToggleableState, val onToggle: () -> Unit, val description: String? = null)
+class CheckBoxModel(val label: String, val state: ToggleableState, val onToggle: () -> Unit, val description: String? = null, val enabled: Boolean = true)
 
 /** Orchel's `CheckBox`: a label, a two-way boolean `value` and a read-only `indeterminate` (tri-state, "partially checked"). */
 abstract class CheckBoxComponent : A2uiComponent {
     final override val name = "CheckBox"
     final override val description = "A checkbox with a label; the whole row is the target."
-    final override val properties = listOf(LABEL, VALUE, INDETERMINATE, DESCRIPTION, G2Properties.weight)
+    final override val properties = listOf(LABEL, VALUE, INDETERMINATE, DESCRIPTION, ENABLED, G2Properties.weight)
 
     @Composable
     final override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
@@ -632,7 +753,11 @@ abstract class CheckBoxComponent : A2uiComponent {
             checked -> ToggleableState.On
             else -> ToggleableState.Off
         }
-        Draw(CheckBoxModel(label, state, { input.write(state != ToggleableState.On) }, properties.get(DESCRIPTION)?.takeIf { it.isNotBlank() }), modifier)
+        val enabled = takesInput(properties, ENABLED)
+        val model = CheckBoxModel(label, state, { if (enabled) input.write(state != ToggleableState.On) }, properties.get(DESCRIPTION)?.takeIf { it.isNotBlank() }, enabled)
+        // looked-controls: a looked CheckBox keeps its value, `indeterminate` and the whole row's toggle.
+        properties.lookObject()?.let { return LookCheckBox(model, it, modifier) }
+        Draw(model, modifier)
     }
 
     @Composable
@@ -643,23 +768,28 @@ abstract class CheckBoxComponent : A2uiComponent {
         val VALUE = G2Properties.inputBoolean("value", true, "A two-way boolean.")
         val INDETERMINATE = G2Properties.inputBoolean("indeterminate", false, "Shows the partially checked state.")
         val DESCRIPTION = G2Properties.literal("description", false, "A line under the label; with it, the label is the row's title.")
+        val ENABLED = G2Properties.enabled()
     }
 }
 
 /** A Switch as a pack draws it: its [label], stable across states, [checked], [onChange], and an optional [description] under the label (core-components). */
-class SwitchModel(val label: String, val checked: Boolean, val onChange: (Boolean) -> Unit, val description: String? = null)
+class SwitchModel(val label: String, val checked: Boolean, val onChange: (Boolean) -> Unit, val description: String? = null, val enabled: Boolean = true)
 
 /** Orchel's `Switch`: a label that never changes with the state, and a two-way boolean `value`. */
 abstract class SwitchComponent : A2uiComponent {
     final override val name = "Switch"
     final override val description = "An on/off switch with a label; the whole row is the target."
-    final override val properties = listOf(LABEL, VALUE, DESCRIPTION, G2Properties.weight)
+    final override val properties = listOf(LABEL, VALUE, DESCRIPTION, ENABLED, G2Properties.weight)
 
     @Composable
     final override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
         val label = properties.get(LABEL) ?: return
         val input = booleanInput(properties, "value")
-        Draw(SwitchModel(label, input.value ?: false, input::write, properties.get(DESCRIPTION)?.takeIf { it.isNotBlank() }), modifier)
+        val enabled = takesInput(properties, ENABLED)
+        val model = SwitchModel(label, input.value ?: false, { if (enabled) input.write(it) }, properties.get(DESCRIPTION)?.takeIf { it.isNotBlank() }, enabled)
+        // looked-controls: a looked Switch keeps its value and the whole row's toggle.
+        properties.lookObject()?.let { return LookSwitch(model, it, modifier) }
+        Draw(model, modifier)
     }
 
     @Composable
@@ -669,6 +799,7 @@ abstract class SwitchComponent : A2uiComponent {
         val LABEL = G2Properties.literal("label", true, "The label, stable across states.")
         val VALUE = G2Properties.inputBoolean("value", true, "A two-way boolean.")
         val DESCRIPTION = G2Properties.literal("description", false, "A line under the label; with it, the label is the row's title.")
+        val ENABLED = G2Properties.enabled()
     }
 }
 
@@ -719,6 +850,13 @@ class ChoicePickerModel(
 }
 
 /**
+ * A disabled picker is one disabled group (a11y-audits): its label, options and error line sit inside a
+ * node a screen reader and Android's audit read as disabled, so the dimmed label is known to belong to
+ * an inactive control. Nothing changes while it is enabled.
+ */
+fun Modifier.pickerGroup(model: ChoicePickerModel): Modifier = if (model.enabled) this else semantics { disabled() }
+
+/**
  * Orchel's `ChoicePicker`: A2UI's `label`, `variant`, `options`, `value` (two-way string list),
  * `displayStyle` (with Orchel's `radio`, `dropdown` and `segmented`) and `filterable`; options may
  * carry an `icon`.
@@ -737,7 +875,7 @@ abstract class ChoicePickerComponent : A2uiComponent {
         val input = choiceInput(properties, "value", singleChoice = variant == "mutuallyExclusive")
         val selected = input.value.orEmpty()
         val multiple = variant == "multipleSelection"
-        val enabled = !properties.contains(ENABLED) || properties.bind(ENABLED) == true
+        val enabled = takesInput(properties, ENABLED)
         // A wheel picks one ([ChoicePickerContract]); a multiple picker the validator would refuse draws its default style.
         val style = ChoiceStyle.of(properties.get(DISPLAY_STYLE)).let { if (it == ChoiceStyle.WHEEL && multiple) ChoiceStyle.CHECKBOX else it }
         val contract = ChoicePickerContract(enabled = enabled, wheel = style == ChoiceStyle.WHEEL, multiple = multiple)
@@ -760,6 +898,8 @@ abstract class ChoicePickerComponent : A2uiComponent {
                 if (next != selected) input.write(next)
             },
         )
+        // census-batch-5: a looked segmented picker draws its look under every drawer set; other styles keep the pack's.
+        if (style == ChoiceStyle.SEGMENTED) properties.lookObject()?.let { return LookChoicePicker(model, it, modifier) }
         Draw(model, modifier)
     }
 
@@ -859,6 +999,8 @@ class SliderModel(
     val steps: Int,
     val onValue: (Float) -> Unit,
     val onValueEnd: (Float) -> Unit,
+    /** census-batch-4 `enabled`: false, it takes no press or key, writes nothing and is announced disabled. */
+    val enabled: Boolean = true,
 ) {
     /** One step: a division when [steps] is set, a hundredth of the range otherwise (keys and custom actions). */
     val step: Float get() = (max - min) / if (steps > 0) steps + 1 else 100
@@ -882,7 +1024,7 @@ class SliderModel(
 abstract class SliderComponent : A2uiComponent {
     final override val name = "Slider"
     final override val description = "A value, or a range, on a track."
-    final override val properties = listOf(LABEL, MIN, MAX, VALUE, STEPS, VALUE_END, G2Properties.weight)
+    final override val properties = listOf(LABEL, MIN, MAX, VALUE, STEPS, VALUE_END, ENABLED, G2Properties.weight)
 
     @Composable
     final override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
@@ -891,6 +1033,8 @@ abstract class SliderComponent : A2uiComponent {
         val start = numberInput(properties, "value")
         val end = if (properties.contains(VALUE_END)) numberInput(properties, "valueEnd") else null
         val divisions = properties.get(STEPS)?.toInt() ?: 0
+        // census-batch-4 `enabled`: anything but true disables; a disabled slider writes nothing.
+        val enabled = takesInput(properties, ENABLED)
         val endValue = end?.let { (it.value?.toFloat() ?: max).coerceIn(min, max) }
         val value = (start.value?.toFloat() ?: min).coerceIn(min, endValue ?: max)
         lateinit var model: SliderModel
@@ -903,13 +1047,16 @@ abstract class SliderComponent : A2uiComponent {
             steps = (divisions - 1).coerceAtLeast(0),
             onValue = { v ->
                 val next = model.snap(v).coerceAtMost(endValue ?: max)
-                if (next != value) start.write(quantized(next, model))
+                if (enabled && next != value) start.write(quantized(next, model))
             },
             onValueEnd = { v ->
                 val next = model.snap(v).coerceAtLeast(value)
-                if (end != null && next != endValue) end.write(quantized(next, model))
+                if (enabled && end != null && next != endValue) end.write(quantized(next, model))
             },
+            enabled = enabled,
         )
+        // census-batch-4: a looked slider draws its look under every drawer set.
+        properties.lookObject()?.let { return LookSlider(model, it, modifier) }
         Draw(model, modifier)
     }
 
@@ -923,6 +1070,7 @@ abstract class SliderComponent : A2uiComponent {
         val VALUE = G2Properties.inputNumber("value", true, "A two-way number: the value, or the range's start.")
         val STEPS = G2Properties.number("steps", false, "The number of divisions the value snaps to.")
         val VALUE_END = G2Properties.inputNumber("valueEnd", false, "A two-way number: the range's end.")
+        val ENABLED = G2Properties.enabled()
 
         /** [v] as written: free of float noise (a stop computed in doubles, or two decimals when continuous). */
         private fun quantized(v: Float, model: SliderModel): Double {
@@ -1057,10 +1205,12 @@ abstract class StepperComponent : A2uiComponent {
             onValue = input::write,
             compact = properties.get(COMPACT) == true,
             emptyLabel = properties.get(EMPTY_LABEL)?.takeIf { it.isNotBlank() },
-            enabled = !properties.contains(ENABLED) || properties.bind(ENABLED) == true,
+            enabled = takesInput(properties, ENABLED),
             onIncrement = if (raises) ({ raiseUp?.let(scope::dispatchAction) }) else null,
             onDecrement = if (raises) ({ raiseDown?.let(scope::dispatchAction) }) else null,
         )
+        // census-batch-5: a looked stepper draws its look under every drawer set.
+        properties.lookObject()?.let { return LookStepper(model, it, modifier) }
         Draw(model, modifier)
     }
 
@@ -1117,14 +1267,20 @@ abstract class RatingComponent : A2uiComponent {
         val input = numberInput(properties, "value")
         val max = (properties.get(MAX)?.toInt() ?: 5).coerceIn(3, 10)
         val value = (input.value ?: 0.0).coerceIn(0.0, max.toDouble())
-        Draw(RatingModel(properties.get(LABEL), value, max, properties.get(READ_ONLY) ?: false) { input.write(it.toDouble()) }, modifier)
+        // proof-lists (base@14): the label written or bound (a List row's own words), cut at 80; empty, none.
+        val label = properties.bind(LABEL)?.take(LABEL_MAX)?.takeIf { it.isNotEmpty() }
+        val model = RatingModel(label, value, max, properties.get(READ_ONLY) ?: false) { input.write(it.toDouble()) }
+        // census-batch-5: a looked rating draws its look under every drawer set.
+        properties.lookObject()?.let { return LookRating(model, it, modifier) }
+        Draw(model, modifier)
     }
 
     @Composable
     abstract fun Draw(model: RatingModel, modifier: Modifier)
 
     internal companion object {
-        val LABEL = G2Properties.literal("label", false, "The label.")
+        const val LABEL_MAX = 80
+        val LABEL = G2Properties.inputString("label", false, "What the stars are spoken as (and drawn as, when shown): written or bound, at most 80 characters.")
         val VALUE = G2Properties.inputNumber("value", true, "A two-way number of stars.")
         val MAX = G2Properties.number("max", false, "The number of stars, 3 to 10.")
         val READ_ONLY = G2Properties.flag("readOnly", "Shows the value without input.")

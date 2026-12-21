@@ -25,7 +25,8 @@ import androidx.compose.ui.semantics.collectionInfo
 import androidx.compose.ui.semantics.collectionItemInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.layout.size
-import com.orchel.catalog.icons.OrchelIcons
+import com.orchel.catalog.heightWithFloor
+import com.orchel.catalog.icons.catalogIcon
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -62,7 +63,7 @@ internal object MaterialTabs : TabsComponent() {
                     selected = i == selected,
                     onClick = { model.selection.select(i) },
                     // The tab's name is its title, with "new" when it carries a badge (TabsContract).
-                    modifier = Modifier.semantics { collectionItemInfo = CollectionItemInfo(0, 1, i, 1); if (tab.badge) contentDescription = model.name(i) }.heightIn(min = off.minHeight),
+                    modifier = Modifier.semantics { collectionItemInfo = CollectionItemInfo(0, 1, i, 1); if (tab.badge) contentDescription = model.name(i) }.heightIn(min = off.heightWithFloor),
                     text = {
                         val label = @Composable { Text(tab.title, maxLines = if (scroll) 1 else 2, overflow = TextOverflow.Ellipsis, softWrap = !scroll, style = LocalTextStyle.current.merge(off.type)) }
                         // catalog-range: with no icon, the badge's dot sits on the title.
@@ -70,7 +71,7 @@ internal object MaterialTabs : TabsComponent() {
                     },
                     // catalog-range: the icon above the title (Material's icon-and-label tab), the badge's dot on it.
                     icon = tab.icon?.let { name ->
-                        OrchelIcons.get(name, filled = i == selected)?.let { vector ->
+                        catalogIcon(name, filled = i == selected)?.let { vector ->
                             {
                                 val glyph = @Composable { Icon(vector, contentDescription = null, Modifier.size(glyphs.iconSize)) }
                                 if (tab.badge) BadgedBox(badge = { Badge(containerColor = dot.background) }) { glyph() } else glyph()

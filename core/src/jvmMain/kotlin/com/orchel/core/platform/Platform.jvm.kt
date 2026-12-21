@@ -28,6 +28,9 @@ internal actual fun PlatformFile.makeDirectories(): Boolean = mkdirs()
 internal actual fun PlatformFile.deleteFile(): Boolean = delete()
 internal actual fun PlatformFile.renameFileTo(to: PlatformFile): Boolean = renameTo(to)
 internal actual fun PlatformFile.readFileBytes(): ByteArray = readBytes()
+internal actual fun PlatformFile.fileSize(): Long? = if (isFile) length() else null
+internal actual fun PlatformFile.listFileNames(): List<String> = list()?.toList().orEmpty()
+internal actual fun PlatformFile.freeBytes(): Long? = usableSpace.takeIf { it > 0 }
 internal actual fun PlatformFile.writeFileBytes(bytes: ByteArray) = writeBytes(bytes)
 
 actual typealias IpAddress = InetAddress

@@ -71,6 +71,18 @@ object PackValidator {
         add("rating")
     }
 
+    /**
+     * Colour roles a pack may hold beyond [colorRoles] (catalog-reach, seam note 9): a control's
+     * see-through fill on the brand fill and on the inverse surface. Only `orchel` holds them.
+     * reach-fit: the avatar palette's roles, `avatar.1` to `avatar.12`, each a fill and its content;
+     * a pack names only as many as its palette uses.
+     */
+    val optionalColorRoles: Set<String> = buildSet {
+        add("brand.control")
+        add("surface.inverseControl")
+        for (n in 1..12) listOf("fill", "content").forEach { add("avatar.$n.$it") }
+    }
+
     /** The type scale's eleven steps (catalog-range added `2xs`), each of [typeWeights], and any of [optionalTypeWeights]. */
     val typeSteps: Set<String> = setOf("2xs", "xs", "sm", "base", "lg", "xl", "2xl", "3xl", "4xl", "5xl", "6xl")
     val typeWeights: Set<String> = setOf("regular", "emphasized")
@@ -160,6 +172,7 @@ object PackValidator {
             ?: checkSystem(pack.sys, pack.elevationModel)
             ?: checkComponentTokens(pack)
             ?: SurfaceTones.problem(pack)
+            ?: AvatarTones.problem(pack)
             ?: checkFloor(pack)
             ?: checkRecipes(pack)
 
@@ -171,6 +184,7 @@ object PackValidator {
         pack.name.isEmpty() || pack.name.length > 64 -> refuse(PackFinding.PACK_SCHEMA, "name")
         pack.elevationModel !in setOf("tonal", "shadow", "none") -> refuse(PackFinding.PACK_SCHEMA, "elevationModel ${pack.elevationModel}")
         pack.icons !in ResolvedPack.ICON_SETS -> refuse(PackFinding.PACK_SCHEMA, "icons ${pack.icons}")
+        pack.gradientAngle !in 0..359 -> refuse(PackFinding.PACK_SCHEMA, "gradientAngle ${pack.gradientAngle}")
         else -> null
     }
 
@@ -185,8 +199,8 @@ object PackValidator {
 
     private fun checkSystem(sys: SystemTokens, model: String): PackRefusal? {
         sys.color.malformed.firstOrNull()?.let { return refuse(PackFinding.PACK_SCHEMA, "sys.color.$it") }
-        exactly("sys.color.light", sys.color.lightRoles.keys, colorRoles)?.let { return it }
-        exactly("sys.color.dark", sys.color.darkRoles.keys, colorRoles)?.let { return it }
+        exactly("sys.color.light", sys.color.lightRoles.keys - optionalColorRoles, colorRoles)?.let { return it }
+        exactly("sys.color.dark", sys.color.darkRoles.keys - optionalColorRoles, colorRoles)?.let { return it }
         exactly("sys.type", sys.type.keys, typeSteps)?.let { return it }
         exactly("sys.space", sys.space.keys, spaceSteps)?.let { return it }
         exactly("sys.radius", sys.radius.keys, radiusSteps)?.let { return it }
@@ -211,6 +225,7 @@ object PackValidator {
             for ((step, value) in steps) if (value !in 0.0..10_000.0) return refuse(PackFinding.PACK_SCHEMA, "sys.$group.$step")
         }
         checkElevation(sys, model)?.let { return it }
+        checkShadows(sys)?.let { return it }
         for ((step, value) in sys.opacity) if (value !in 0.0..1.0) return refuse(PackFinding.PACK_SCHEMA, "sys.opacity.$step")
         for ((step, styles) in sys.type) {
             if (!wellFormed(styles.regular)) return refuse(PackFinding.PACK_SCHEMA, "sys.type.$step.regular")
@@ -242,12 +257,39 @@ object PackValidator {
             if (held.layers.size > 4) return refuse(PackFinding.PACK_SCHEMA, "sys.elevation.$role: over 4 layers")
             for (layer in held.layers) {
                 val bad = layer.x !in -100.0..100.0 || layer.y !in -100.0..100.0 || layer.blur !in 0.0..200.0 ||
-                    layer.spread !in -100.0..100.0 || !hexPattern.matches(layer.color)
+                    layer.spread !in -100.0..100.0 || !hexPattern.matches(layer.color) || layer.isInner
                 if (bad) return refuse(PackFinding.PACK_SCHEMA, "sys.elevation.$role")
             }
         }
         return null
     }
+
+    /**
+     * The app's own shadows (census-batch-1), held to `resolved-pack.schema.json`'s `AppShadows`: at
+     * most four layers each (none for no shadow), offsets and spread within ±100, blur 0 to 200, a colour of any opacity,
+     * each layer a drop or an inner shadow; the dark appearance holding the same names as the light.
+     * (The design system's tighter limits, blur to 64 and spread to ±32, are the platform's to hold.)
+     */
+    private fun checkShadows(sys: SystemTokens): PackRefusal? {
+        val shadows = sys.shadow ?: return null
+        for ((appearance, table) in listOf("light" to shadows.light, "dark" to shadows.dark)) {
+            for ((name, layers) in table) {
+                val where = "sys.shadow.$name ($appearance)"
+                if (!shadowName.matches(name)) return refuse(PackFinding.PACK_SCHEMA, where)
+                if (appearance == "dark" && name !in shadows.light) return refuse(PackFinding.PACK_SCHEMA, "$where: no light value")
+                if (appearance == "light" && shadows.dark.isNotEmpty() && name !in shadows.dark) return refuse(PackFinding.PACK_SCHEMA, "$where: no dark value")
+                if (layers.size > 4) return refuse(PackFinding.PACK_SCHEMA, "$where: over 4 layers")
+                for (layer in layers) {
+                    val bad = layer.x !in -100.0..100.0 || layer.y !in -100.0..100.0 || layer.blur !in 0.0..200.0 ||
+                        layer.spread !in -100.0..100.0 || !hexPattern.matches(layer.color)
+                    if (bad) return refuse(PackFinding.PACK_SCHEMA, where)
+                }
+            }
+        }
+        return null
+    }
+
+    private val shadowName = Regex("^[a-z][a-zA-Z0-9]{0,31}$")
 
     /** `comp`: at most 128 dimensions, each named for its purpose (`tooltip.maxWidth`), never after its value (`chip.d32`). */
     private fun checkComponentTokens(pack: ResolvedPack): PackRefusal? {
@@ -355,7 +397,8 @@ object PackValidator {
 
     /**
      * The brief's family rule for colour (section 4.6; `color_in_family` in `orchel_contracts.packs`):
-     * a `content` is text, a glyph or a mark; a `background` a fill; a `border` a line. `focusRing`
+     * a `content` is text, a glyph or a mark (catalog-reach: a containerStrong too, a chart's resting
+ * bar); a `background` a fill (catalog-reach: a tone's `control` too); a `border` a line. `focusRing`
      * and `overlay` take any colour role. One allowance: a rule or indicator part (a line drawn as a
      * fill, such as `tabsIndicator`) may take `brand.text` as its `background`. [part] is the bare
      * recipe part name.
@@ -365,10 +408,10 @@ object PackValidator {
         val leaf = role.last()
         return when (property) {
             "content" -> group in setOf("text", "chart", "rating") || role == listOf("brand", "text") ||
-                role == listOf("status", "error", "text") || leaf in setOf("onFill", "onContainer", "fill")
+                role == listOf("status", "error", "text") || leaf in setOf("onFill", "onContainer", "fill", "containerStrong")
             "background" -> (role == listOf("brand", "text") && part != null && isRuleOrIndicator(part)) ||
                 group in setOf("surface", "chart", "rating", "border") ||
-                leaf in setOf("fill", "pressed", "container", "containerStrong", "tint", "tintPressed", "onFill")
+                leaf in setOf("fill", "pressed", "container", "containerStrong", "tint", "tintPressed", "onFill", "control")
             "border" -> group in setOf("border", "surface") || role == listOf("brand", "text") || leaf in setOf("fill", "containerStrong")
             else -> true
         }

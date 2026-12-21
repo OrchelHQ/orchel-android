@@ -26,7 +26,7 @@ internal val OrchelG1 = PackGroup.of(
     CatalogGroup.G1,
     implemented = listOf(
         PackRow, PackColumn, OrchelBox, OrchelGrid, PackList, PackCard, OrchelDivider, OrchelSpacer,
-        PackText, OrchelIcon, OrchelImage, OrchelAvatar, OrchelBadge, OrchelSkeleton, OrchelListItem, OrchelScaffold,
+        PackText, OrchelIcon, OrchelImage, com.orchel.catalog.g1.ShapeComponent, OrchelAvatar, OrchelBadge, OrchelSkeleton, OrchelListItem, OrchelScaffold,
         OrchelRichText, OrchelCountdown,
     ),
     drawnParts = mapOf(
@@ -37,7 +37,7 @@ internal val OrchelG1 = PackGroup.of(
         "Box" to setOf("container", "children"),
         // Equal cells in eager rows.
         "Grid" to setOf("container", "children"),
-        // An eager column (or scrolling row) with every item; the empty component alone when a bound list has none (ListContract).
+        // A column (or scrolling row) of the items, past 40 only those in view (lazy-list); the empty component alone when a bound list has none (ListContract).
         "List" to setOf("container", "items", "empty", "refresh"),
         // A rounded Box, outlined, filled or elevated, and its child.
         "Card" to setOf("container", "body"),
@@ -51,6 +51,8 @@ internal val OrchelG1 = PackGroup.of(
         "Icon" to setOf("glyph"),
         // The loaded picture over its placeholder.
         "Image" to setOf("image", "placeholder", "scrim"),
+        // The shared path drawing (census-batch-3), the same under every drawer set.
+        "Shape" to setOf("drawing"),
         // UnstyledAvatar: the round frame, the picture, the initials underlay.
         "Avatar" to setOf("container", "image", "initials", "ring", "status"),
         // A toned pill or dot on the anchor.

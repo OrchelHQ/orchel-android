@@ -1,5 +1,6 @@
 package com.orchel.catalog.orchel.g4
 
+import com.orchel.catalog.icons.iconRole
 import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
@@ -23,6 +24,7 @@ import androidx.compose.ui.graphics.takeOrElse
 import com.orchel.catalog.LocalOrchelContentColor
 import com.orchel.catalog.g4.AccordionComponent
 import com.orchel.catalog.g4.AccordionModel
+import com.orchel.catalog.style.lookOpacity
 import com.orchel.catalog.g4.ChildById
 import com.orchel.catalog.g4.accordionHeader
 import com.orchel.catalog.recipe
@@ -55,10 +57,13 @@ internal object OrchelAccordion : AccordionComponent() {
                 val interactions = remember { MutableInteractionSource() }
                 UnstyledButton(
                     onClick = toggle,
+                    enabled = model.enabled,
                     contentPadding = PaddingValues(horizontal = keyline, vertical = header.paddingY),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .accordionHeader(open, toggle)
+                        .accordionHeader(open, toggle, model.enabled)
+                        // census-batch-6 `enabled`: a disabled header at the pack's disabled opacity.
+                        .then(if (model.enabled) Modifier else Modifier.lookOpacity(com.orchel.catalog.LocalOrchelTokens.current.opacity.disabled))
                         .focusRing(interactions, width = focused.focusRingWidth, color = focused.focusRing)
                         .heightIn(min = header.minHeight),
                     indication = recipe.indication("headers"),
@@ -67,7 +72,7 @@ internal object OrchelAccordion : AccordionComponent() {
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(header.gap)) {
                         OrchelG4Text(item.title, header.type, header.content.takeOrElse { LocalOrchelContentColor.current }, Modifier.weight(1f))
-                        OrchelG4Icon(if (open) "expandLess" else "expandMore", chevron.content, chevron.iconSize)
+                        OrchelG4Icon(iconRole(if (open) "expandLess" else "expandMore"), chevron.content, chevron.iconSize)
                     }
                 }
                 AnimatedVisibility(open) {

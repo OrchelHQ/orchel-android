@@ -1,5 +1,6 @@
 package com.orchel.catalog.material.g2
 
+import com.orchel.catalog.icons.roleIcon
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,7 +19,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import com.orchel.catalog.g2.RatingComponent
 import com.orchel.catalog.g2.RatingModel
 import com.orchel.catalog.g2.ratingValue
-import com.orchel.catalog.icons.OrchelIcons
+import com.orchel.catalog.icons.catalogIcon
 import com.orchel.catalog.recipe
 
 /**
@@ -52,7 +53,7 @@ internal object MaterialRating : RatingComponent() {
                             .then(if (model.readOnly) Modifier else Modifier.pointerInput(model) { detectTapGestures { model.rate(index + 1) } }),
                         contentAlignment = Alignment.Center,
                     ) {
-                        (OrchelIcons.get(name, filled = fill > 0f) ?: OrchelIcons.get("star"))?.let {
+                        roleIcon(name, filled = fill > 0f, fillOpen = fill > 0f)?.let {
                             Icon(it, contentDescription = null, tint = if (fill > 0f) stars.content else empty.content, modifier = Modifier.size(stars.iconSize))
                         }
                     }

@@ -81,6 +81,8 @@ internal object MaterialSlider : SliderComponent() {
                 SideEffect { state.value = shownStart }
                 Slider(
                     state = state,
+                    // census-batch-4 `enabled`: Material's own disabled slider.
+                    enabled = model.enabled,
                     onValueChange = { start = model.snap(it) },
                     onValueChangeFinished = { start?.let(model.onValue) },
                     colors = sliderColors,
@@ -88,14 +90,14 @@ internal object MaterialSlider : SliderComponent() {
                     // Material's handle is 44 dp high; a box at the recipe's target makes the slider (its target) that high.
                     thumb = {
                         Box(Modifier.height(thumb.minHeight), contentAlignment = Alignment.Center) {
-                            SliderDefaults.Thumb(interactionSource = singleSource, colors = sliderColors, enabled = true)
+                            SliderDefaults.Thumb(interactionSource = singleSource, colors = sliderColors, enabled = model.enabled)
                         }
                     },
                     modifier = Modifier
                         .semantics {
                             model.label?.let { contentDescription = it }
                             stateDescription = model.valueText(shownStart)
-                            customActions = sliderStepActions(null, model.value, model.step, model.onValue)
+                            if (model.enabled) customActions = sliderStepActions(null, model.value, model.step, model.onValue)
                         }
                         .fillMaxWidth(),
                 )
@@ -112,6 +114,7 @@ internal object MaterialSlider : SliderComponent() {
                 }
                 RangeSlider(
                     state = state,
+                    enabled = model.enabled,
                     onValueChange = { range ->
                         // Material hands back both ends, the unmoved one round-tripped through a fraction.
                         val epsilon = (model.max - model.min) * 1e-4f
@@ -157,11 +160,11 @@ internal object MaterialSlider : SliderComponent() {
                 .semantics {
                     contentDescription = name
                     stateDescription = model.valueText(value)
-                    customActions = sliderStepActions(if (end) "maximum" else "minimum", current, model.step, write)
+                    if (model.enabled) customActions = sliderStepActions(if (end) "maximum" else "minimum", current, model.step, write)
                 },
             contentAlignment = Alignment.Center,
         ) {
-            SliderDefaults.Thumb(interactionSource = source, colors = colors, enabled = true)
+            SliderDefaults.Thumb(interactionSource = source, colors = colors, enabled = model.enabled)
         }
     }
 }

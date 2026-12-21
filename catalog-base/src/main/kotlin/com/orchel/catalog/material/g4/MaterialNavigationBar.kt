@@ -30,7 +30,7 @@ import androidx.compose.ui.unit.dp
 import com.orchel.catalog.g1.LocalNavigationInset
 import com.orchel.catalog.g4.NavigationBarComponent
 import com.orchel.catalog.g4.NavigationBarModel
-import com.orchel.catalog.icons.OrchelIcons
+import com.orchel.catalog.icons.catalogIcon
 import com.orchel.catalog.recipe
 import com.orchel.catalog.g4.NavigationItem
 import androidx.compose.material3.BadgedBox
@@ -133,7 +133,7 @@ internal object MaterialNavigationBar : NavigationBarComponent() {
  */
 @Composable
 private fun BadgedIcon(item: NavigationItem, selected: Boolean) {
-    val glyph = @Composable { OrchelIcons.get(item.icon, filled = selected)?.let { Icon(it, contentDescription = null) }; Unit }
+    val glyph = @Composable { catalogIcon(item.icon, filled = selected)?.let { Icon(it, contentDescription = null) }; Unit }
     if (!item.badge) return glyph()
     BadgedBox(badge = { Badge(containerColor = recipe("NavigationBar").part("itemsBadge").background) }) { glyph() }
 }

@@ -1,5 +1,6 @@
 package com.orchel.catalog.g1
 
+import com.orchel.catalog.style.lookObject
 import android.icu.text.MeasureFormat
 import android.icu.util.Measure
 import android.icu.util.MeasureUnit
@@ -110,6 +111,10 @@ abstract class RichTextComponent : A2uiComponent {
     final override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
         val source = properties.bind(Text) ?: return
         val document = remember(source) { RichText.parse(source) }
+        val tone = properties.get(TextContract.Tone)?.let { wire -> TextTone.entries.firstOrNull { it.wire == wire } }
+        val clamp = RichTextContract(properties.get(MaxLines)?.toInt()?.coerceIn(1, 40), properties.get(TextContract.Expandable) == true)
+        // census-batch-8: a looked rich text is drawn by its look under every drawer set.
+        properties.lookObject()?.let { return com.orchel.catalog.style.LookRichText(document, tone, clamp, it, modifier) }
         Draw(
             document = document,
             tone = properties.get(TextContract.Tone)?.let { wire -> TextTone.entries.firstOrNull { it.wire == wire } },
@@ -146,30 +151,39 @@ fun RichTextLayout(
     overflowed: (Boolean) -> Unit,
     modifier: Modifier,
     text: PackTextDrawer,
+    /** census-batch-8: a looked RichText's paragraphs, their gap and their runs, over the recipe's. */
+    looked: LookedRich? = null,
     rule: @Composable (PartStyle) -> Unit,
 ) {
     val label = recipe.part("label", tone?.detail.orEmpty())
-    val color = tonedContent(tone?.wire, label.content, LocalOrchelContentColor.current)
-    val body = label.type.copy(color = color)
-    val spans = RichSpans(recipe, label)
+    val color = looked?.body?.color ?: tonedContent(tone?.wire, label.content, LocalOrchelContentColor.current)
+    val body = looked?.body ?: label.type.copy(color = color)
+    val packSpans = RichSpans(recipe, label)
+    val spans: @Composable (List<RichInline>) -> AnnotatedString = if (looked != null) { inlines -> remember(inlines, looked) { looked.spans(inlines) } } else { inlines -> packSpans.of(inlines) }
     val budget = remember(document, lines) { LineBudget(lines) }
     var index = 0
     val listPart = recipe.part("list")
     val quote = recipe.part("quote")
     LaunchedEffect(budget.cut) { overflowed(budget.cut) }
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(label.gap)) {
+    // A looked RichText stacks its blocks in exact pixels, rounded once (the proof gate at a fractional density).
+    val stack: @Composable (@Composable () -> Unit) -> Unit = if (looked != null) {
+        { blocks -> com.orchel.catalog.style.ExactColumn(modifier, gap = looked.gap.value) { blocks() } }
+    } else {
+        { blocks -> Column(modifier, verticalArrangement = Arrangement.spacedBy(label.gap)) { blocks() } }
+    }
+    stack {
         document.blocks.forEachIndexed { position, block ->
             val at = index
             when (block) {
                 is RichBlock.Paragraph -> {
                     index++
-                    budget.Text(at, text, spans.of(block.inlines), body, Modifier)
+                    budget.Text(at, text, spans(block.inlines), body, Modifier)
                 }
                 is RichBlock.Heading -> {
                     index++
                     val heading = recipe.part("heading", block.level.coerceIn(1, 3).toString())
                     val above = if (position == 0) Modifier else Modifier.padding(top = heading.paddingTop)
-                    budget.Text(at, text, spans.of(block.inlines), heading.type.copy(color = tonedContent(tone?.wire, heading.content, color)), above.semantics { heading() })
+                    budget.Text(at, text, spans(block.inlines), heading.type.copy(color = tonedContent(tone?.wire, heading.content, color)), above.semantics { heading() })
                 }
                 is RichBlock.ListBlock -> {
                     index += block.items.size
@@ -193,7 +207,7 @@ fun RichTextLayout(
                                         text(AnnotatedString(markers[item]), body, Modifier.width(column), null) {}
                                     }
                                     Spacer(Modifier.width(listPart.gap))
-                                    budget.Text(at + item, text, spans.of(inlines), body, Modifier.weight(1f))
+                                    budget.Text(at + item, text, spans(inlines), body, Modifier.weight(1f))
                                 }
                             }
                         }
@@ -204,7 +218,7 @@ fun RichTextLayout(
                     if (budget.left(at) != 0) {
                         Row(Modifier.height(IntrinsicSize.Min)) {
                             Box(Modifier.width(quote.borderWidth).fillMaxHeight().background(quote.border))
-                            budget.Text(at, text, spans.of(block.inlines), body, Modifier.padding(start = quote.paddingX).weight(1f))
+                            budget.Text(at, text, spans(block.inlines), body, Modifier.padding(start = quote.paddingX).weight(1f))
                         }
                     }
                 }
@@ -213,6 +227,9 @@ fun RichTextLayout(
         }
     }
 }
+
+/** census-batch-8: what a looked RichText lays over the recipe's: its paragraphs' style, the gap between blocks and its runs' spans. */
+class LookedRich(val body: TextStyle, val gap: androidx.compose.ui.unit.Dp, val spans: (List<RichInline>) -> AnnotatedString)
 
 /** The inline spans of a RichText in [recipe]: strong in the body's emphasized weight, emphasis italic, code on `code`'s fill, links in `link`'s colour. */
 private class RichSpans(recipe: Recipe, label: PartStyle) {
@@ -309,6 +326,23 @@ abstract class CountdownComponent : A2uiComponent {
         val locale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
         val shown = if (format == CountdownFormat.UNITS && !(reading.done && !done.isNullOrEmpty())) unitWords(reading.units, locale, MeasureFormat.FormatWidth.NARROW) else reading.text
         val spoken = if (reading.done && !done.isNullOrEmpty()) done else unitWords(reading.units, locale, MeasureFormat.FormatWidth.WIDE, all = format == CountdownFormat.CLOCK)
+        // census-batch-6: a looked countdown draws its figures, unit words and boxes by its look under every drawer set.
+        properties.lookObject()?.let { raw ->
+            val doneShown = (reading.done && !done.isNullOrEmpty()).takeIf { it }?.let { done }
+            // The look's written form (the contract's fourth commit): `pad`, `fields` and `unitWords`.
+            val pad = raw["pad"] == true
+            val fields = (raw["fields"] as? Number)?.toInt()
+            val width = when (raw["unitWords"]) {
+                "long" -> MeasureFormat.FormatWidth.WIDE
+                "narrow" -> MeasureFormat.FormatWidth.NARROW
+                else -> MeasureFormat.FormatWidth.SHORT
+            }
+            val units = if (format == CountdownFormat.UNITS) lookUnits(reading.units, fields ?: 2).mapIndexed { i, (unit, value) -> figures(value, pad && i == 0) to unitWord(unit, value, locale, width) } else emptyList()
+            val clock = lookClock(reading.units, fields ?: 3, pad)
+            // What is spoken is what is shown: a units look's own units, in the platform's long words.
+            val said = if (format == CountdownFormat.UNITS && doneShown == null) wideWords(lookUnits(reading.units, fields ?: 2), locale) else spoken
+            return com.orchel.catalog.style.LookCountdown(clock, format == CountdownFormat.CLOCK, units, doneShown, raw, modifier.semantics { contentDescription = said })
+        }
         Draw(shown, look, modifier.semantics { contentDescription = spoken })
     }
 
@@ -351,6 +385,50 @@ private fun rememberCountdown(to: String?, direction: CountdownDirection, format
         }
     }
     return reading
+}
+
+/** A looked clock's groups: the last [fields] (2 to 4) of days, hours, minutes and seconds, the first holding what is above it; its figures two with [pad]. */
+private fun lookClock(units: CountdownUnits, fields: Int, pad: Boolean): String {
+    val groups = when (fields.coerceIn(2, 4)) {
+        2 -> listOf(units.totalSeconds / 60, units.seconds)
+        3 -> listOf(units.totalSeconds / 3600, units.minutes, units.seconds)
+        else -> listOf(units.days, units.hours, units.minutes, units.seconds)
+    }
+    return groups.mapIndexed { i, v -> figures(v, pad || i > 0) }.joinToString(":")
+}
+
+/** A looked countdown's units: [fields] of them from the largest that is not zero, each next written even when zero. */
+private fun lookUnits(units: CountdownUnits, fields: Int): List<Pair<CountdownUnit, Long>> {
+    val all = listOf(CountdownUnit.DAYS to units.days, CountdownUnit.HOURS to units.hours, CountdownUnit.MINUTES to units.minutes, CountdownUnit.SECONDS to units.seconds)
+    val first = all.indexOfFirst { it.second != 0L }.takeIf { it >= 0 } ?: return listOf(CountdownUnit.SECONDS to 0L)
+    return all.subList(first, minOf(first + fields.coerceIn(1, 4), all.size))
+}
+
+private fun wideWords(shown: List<Pair<CountdownUnit, Long>>, locale: Locale): String =
+    MeasureFormat.getInstance(locale, MeasureFormat.FormatWidth.WIDE).formatMeasures(
+        *shown.map { (unit, value) ->
+            Measure(value, when (unit) {
+                CountdownUnit.DAYS -> MeasureUnit.DAY
+                CountdownUnit.HOURS -> MeasureUnit.HOUR
+                CountdownUnit.MINUTES -> MeasureUnit.MINUTE
+                CountdownUnit.SECONDS -> MeasureUnit.SECOND
+            })
+        }.toTypedArray(),
+    )
+
+private fun figures(value: Long, two: Boolean): String = if (two) value.toString().padStart(2, '0') else value.toString()
+
+/** census-batch-6: [unit]'s own word for [value] at [width] (h, min, s narrow; hours, minutes wide) as the platform writes them, its figures left out. */
+private fun unitWord(unit: CountdownUnit, value: Long, locale: Locale, width: MeasureFormat.FormatWidth = MeasureFormat.FormatWidth.NARROW): String {
+    val measure = Measure(value, when (unit) {
+        CountdownUnit.DAYS -> MeasureUnit.DAY
+        CountdownUnit.HOURS -> MeasureUnit.HOUR
+        CountdownUnit.MINUTES -> MeasureUnit.MINUTE
+        CountdownUnit.SECONDS -> MeasureUnit.SECOND
+    })
+    val written = MeasureFormat.getInstance(locale, width).format(measure)
+    val shown = java.text.NumberFormat.getInstance(locale).format(value)
+    return written.replace(shown, "").trim()
 }
 
 /** [units] in the platform's unit words at [width]: the two leading units, or with [all] every unit from the first not zero. */

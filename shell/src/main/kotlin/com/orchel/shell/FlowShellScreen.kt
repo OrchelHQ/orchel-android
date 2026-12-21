@@ -71,6 +71,21 @@ import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import com.orchel.catalog.LocalPinnedBottom
 import com.orchel.catalog.PinnedBottom
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.coerceAtLeast
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.takeOrElse
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material3.LocalTextStyle
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.filter
 
@@ -89,8 +104,9 @@ val LocalTouchExploration = compositionLocalOf<Boolean?> { null }
 fun FlowShell.Theme(content: @Composable () -> Unit) {
     val pack by activePack.collectAsStateWithLifecycle()
     val restored by bundleRestored.collectAsStateWithLifecycle()
+    val icons by activeIcons.collectAsStateWithLifecycle()
     if (!restored) HoldDrawing()
-    pack.Theme(content = content)
+    androidx.compose.runtime.CompositionLocalProvider(com.orchel.catalog.icons.LocalIconBook provides icons) { pack.Theme(content = content) }
 }
 
 /**
@@ -127,7 +143,7 @@ fun FlowShellScreen(shell: FlowShell, copy: ShellCopy = ShellCopy(), modifier: M
     val window = measuredWindowClasses()
     val widthDp = measuredWindowWidthDp()
     SideEffect { shell.onWindow(window, widthDp) }
-    CompositionLocalProvider(LocalWindowClasses provides window, LocalOrchelFiles provides shell.files) { ShellContent(shell, copy, modifier) }
+    CompositionLocalProvider(LocalWindowClasses provides window, LocalOrchelFiles provides shell.files, com.orchel.catalog.media.LocalOrchelAssets provides shell.assets) { ShellContent(shell, copy, modifier) }
 }
 
 @Composable
@@ -147,6 +163,8 @@ private fun ShellContent(shell: FlowShell, copy: ShellCopy, modifier: Modifier) 
         Box(Modifier.fillMaxSize()) { CompositionLocalProvider(LocalPinnedBottom provides pinned) { PaneScreens(shell, copy, entries, layout) } }
         val above = with(LocalDensity.current) { pinned.pixels.toDp() }
         Box(Modifier.align(Alignment.BottomCenter).padding(bottom = above).testTag(ShellTags.ACTION_BAR)) { ActionBar(shell, copy) }
+        // Over everything when the installed version is below the environment's minimum (store-release).
+        UpdateGate(shell, copy, Modifier.matchParentSize())
     }
     ApprovalSheet(shell, copy)
     AccountDeleteSheet(shell, copy)
@@ -204,6 +222,10 @@ object ShellTags {
     const val STATUS = "orchel.shell.status"
     /** The action bar's place over the surfaces' foot: preparing, an unknown outcome, a notice or the undo offer (U22). */
     const val ACTION_BAR = "orchel.shell.actionBar"
+    /** The centred page drawn in place of a screen that is off (unavailable-state). */
+    const val UNAVAILABLE = "orchel.shell.unavailable"
+    /** The centred page drawn in place of a screen this build cannot draw (native-components, update-required). */
+    const val UPDATE_REQUIRED = "orchel.shell.updateRequired"
 }
 
 /** What a test finds the panes by (canonical-layouts). */
@@ -237,6 +259,10 @@ private fun EntryScreen(shell: FlowShell, copy: ShellCopy, entry: StackEntry, mo
 @Composable
 private fun RootScreen(shell: FlowShell, copy: ShellCopy, root: StackEntry?, pane: SizeClass?) {
     val state by shell.state.collectAsStateWithLifecycle()
+    // A root that is off (screen-availability) is a whole page of its own, with nothing under it to go back to.
+    if (state.status == ShellStatus.Unavailable) return UnavailableState(copy, onBack = null)
+    // A root this build cannot draw (native-components): the same page, asking for the app's update.
+    if (state.status is ShellStatus.UpdateRequired) return UpdateRequiredState(copy)
     // A refresh of the surface on screen is drawn over it, not above it, so the surface doesn't move.
     val refreshing = state.status == ShellStatus.Loading && state.rootVisible && root != null
     if (!refreshing) StatusLine(state.status, state.rootVisible, copy, onRetry = shell::retry.takeIf { state.subject != null || state.status is ShellStatus.Fallback })
@@ -267,6 +293,10 @@ private fun RootScreen(shell: FlowShell, copy: ShellCopy, root: StackEntry?, pan
 private fun RouteScreen(view: RouteViewModel, route: String, shell: FlowShell, copy: ShellCopy, pane: SizeClass?, backable: Boolean) {
     val status by view.status.collectAsStateWithLifecycle()
     val reloading by view.reloading.collectAsStateWithLifecycle()
+    // A screen that is off for now (screen-availability): a page of its own, not a fault, with Back where the stack has one.
+    if (status == RouteStatus.Unavailable) return UnavailableState(copy, onBack = { shell.back(); Unit }.takeIf { backable })
+    // A screen this build cannot draw (native-components): the page asks for the update; system back still leaves it.
+    if (status is RouteStatus.UpdateRequired) return UpdateRequiredState(copy)
     // A refresh of the surface on screen is drawn over it ([RefreshBar]), not above it, so the surface doesn't move.
     val refreshing = status == RouteStatus.Ready && reloading
     val waiting = status == RouteStatus.Loading
@@ -275,6 +305,7 @@ private fun RouteScreen(view: RouteViewModel, route: String, shell: FlowShell, c
         RouteStatus.Ready -> null
         is RouteStatus.Failure -> copy.routeFailure(route, s.code)
         is RouteStatus.Unsupported -> copy.routeUnsupported(route, s.code)
+        RouteStatus.Unavailable, is RouteStatus.UpdateRequired -> null // drawn above, as their own page
     }
     val tokens = LocalOrchelTokens.current
     val colors = LocalOrchelColors.current
@@ -342,6 +373,7 @@ private fun StatusLine(status: ShellStatus, rootVisible: Boolean, copy: ShellCop
         is ShellStatus.Failure -> copy.failure(status.code)
         is ShellStatus.Unsupported -> copy.unsupported(status.code)
         is ShellStatus.Fallback -> copy.fallback(status.code)
+        ShellStatus.Unavailable, is ShellStatus.UpdateRequired -> null // drawn by [RootScreen] as their own page
     }
     val tokens = LocalOrchelTokens.current
     val colors = LocalOrchelColors.current
@@ -463,3 +495,111 @@ private fun ChromeButton(label: String, onClick: () -> Unit) {
         colors = ButtonDefaults.outlinedButtonColors(contentColor = button.part("label").content),
     ) { Text(label) }
 }
+
+/** A screen that is off for now (unavailable-state): the host's title and line, and Back when [onBack] is given. */
+@Composable
+private fun UnavailableState(copy: ShellCopy, onBack: (() -> Unit)?) {
+    CentredState(
+        title = copy.unavailableTitle,
+        line = copy.unavailable,
+        modifier = Modifier.testTag(ShellTags.UNAVAILABLE),
+        action = onBack?.let { copy.back to it },
+    )
+}
+
+/**
+ * A screen this build cannot draw (native-components, D5): the centred page, with [ShellCopy.update]
+ * opening the app's own store page as the store-release gate does.
+ */
+@Composable
+private fun UpdateRequiredState(copy: ShellCopy) {
+    val context = LocalContext.current
+    CentredState(
+        title = copy.screenUpdateTitle,
+        line = copy.screenUpdate,
+        modifier = Modifier.testTag(ShellTags.UPDATE_REQUIRED),
+        action = copy.update to { openStorePage(context) },
+    )
+}
+
+/**
+ * A state that is a whole page (unavailable-state; the shell's other states may adopt it): on the
+ * pack's page colour edge to edge, a column centred across and, in the safe area, lifted a little (its
+ * middle at [CENTRED_STATE_LIFT] of the height), at most [CENTRED_STATE_WIDTH] wide with the pack's
+ * gutter beside it. A [title] in the pack's page-heading step (`wire.h3`) and `text.strong`, read as a
+ * heading; a [line] in its body step (`wire.body`) and `text.muted`, `layout.stack.small` under it; and
+ * at most one [action] (its label and what it does) as a [StateButton], its face `layout.stack.large`
+ * under the line. It scrolls when large text does not fit. Nothing else is drawn: no top row, no
+ * divider, no icon.
+ */
+@Composable
+internal fun CentredState(title: String, line: String, modifier: Modifier = Modifier, action: Pair<String, () -> Unit>? = null) {
+    val tokens = LocalOrchelTokens.current
+    val colors = LocalOrchelColors.current
+    BoxWithConstraints(modifier.fillMaxSize().background(colors.surface.page).windowInsetsPadding(WindowInsets.safeDrawing)) {
+        val viewport = constraints.maxHeight
+        Layout(
+            content = {
+                Column(
+                    Modifier.padding(horizontal = tokens.layout.gutter).widthIn(max = CENTRED_STATE_WIDTH),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(title, style = tokens.wire.h3, color = colors.text.strong, textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
+                    Spacer(Modifier.height(tokens.layout.stack.small))
+                    Text(line, style = tokens.wire.body, color = colors.text.muted, textAlign = TextAlign.Center)
+                    if (action != null) {
+                        // The gap is to the button's face: Material's button lays out a touch frame of the
+                        // target's height around it, half the difference above the face.
+                        val overhang = ((tokens.size.target - stateButtonFace()) / 2).coerceAtLeast(0.dp)
+                        Spacer(Modifier.height((tokens.layout.stack.large - overhang).coerceAtLeast(0.dp)))
+                        StateButton(action.first, action.second)
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+        ) { measurables, outer ->
+            val column = measurables.single().measure(outer.copy(minWidth = 0, minHeight = 0))
+            val width = outer.maxWidth
+            // Its middle at the lift when it fits; from the top, scrolling, when it does not.
+            val top = (viewport * CENTRED_STATE_LIFT - column.height / 2f).roundToInt().coerceIn(0, (viewport - column.height).coerceAtLeast(0))
+            layout(width, maxOf(viewport, column.height)) { column.place((width - column.width) / 2, top) }
+        }
+    }
+}
+
+/** The height of a [StateButton]'s face: the pack's Button `height`, or Material's own where the pack gives none. */
+@Composable
+private fun stateButtonFace(): Dp = recipe("Button", "outlined").part("container").height.takeOrElse { ButtonDefaults.MinHeight }
+
+/**
+ * A centred state's button: the pack's `outlined` Button on Material's own composable, as wide as its
+ * label, its shape, edge, colours, padding and label step the recipe's (Material's own outline where
+ * it names no edge), its face the recipe's `height` (Material's 40 where the pack gives none), inside
+ * Material's touch frame of the target.
+ */
+@Composable
+private fun StateButton(label: String, onClick: () -> Unit) {
+    val button = recipe("Button", "outlined")
+    val container = button.part("container")
+    val text = button.part("label")
+    val height = container.height
+    val padding = if (height == Dp.Unspecified) ButtonDefaults.ContentPadding else {
+        // The face is the recipe's height whatever the label's line: the rest of it is padding above and below.
+        val line = with(LocalDensity.current) { (LocalTextStyle.current.merge(text.type).lineHeight.takeOrElse { text.type.fontSize }).toDp() }
+        PaddingValues(horizontal = container.paddingX + text.paddingX, vertical = ((height - line) / 2).coerceAtLeast(0.dp))
+    }
+    OutlinedButton(
+        onClick = onClick,
+        shape = container.shape,
+        // The recipe's edge where it names one; Material's own outline where it names none (material3), as the pack's Button drawer does.
+        border = if (container.hasBorder) BorderStroke(container.borderWidth, container.border) else ButtonDefaults.outlinedButtonBorder(enabled = true),
+        colors = ButtonDefaults.outlinedButtonColors(contentColor = text.content),
+        contentPadding = padding,
+    ) { Text(label, style = LocalTextStyle.current.merge(text.type)) }
+}
+
+/** The widest a centred state's column grows (unavailable-state). */
+private val CENTRED_STATE_WIDTH = 320.dp
+
+/** Where a centred state's middle sits, as a share of the safe area's height: a little above the middle. */
+private const val CENTRED_STATE_LIFT = 0.45f

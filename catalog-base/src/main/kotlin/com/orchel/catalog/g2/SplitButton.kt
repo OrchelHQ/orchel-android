@@ -21,6 +21,7 @@ import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.selected
 import com.orchel.catalog.boundButtonAction
+import com.orchel.catalog.style.lookObject
 import com.orchel.catalog.g3.G3Properties
 import com.orchel.catalog.g3.boundItemAction
 import com.orchel.catalog.overlay.OverlayTrigger
@@ -71,6 +72,8 @@ class SplitButtonModel(
     val close: () -> Unit,
     val trigger: OverlayTrigger,
     val items: List<SplitItem>,
+    /** census-batch-6: the SplitButton's `look`; each pack draws it ([com.orchel.catalog.style.LookSplitButton]) and opens its own menu. */
+    val look: Map<*, *>? = null,
 ) {
     /** The details a primary or trailing part is read on after its own name: its size, then its style. */
     val details: Array<String> get() = arrayOf(size.detail, style.detail)
@@ -107,10 +110,12 @@ abstract class SplitButtonComponent : A2uiComponent {
         val label = observeA2uiComponentState(child)
         val current by rememberUpdatedState(action)
         val scope = this
-        val enabled = label is A2uiComponentState.Success && (!properties.contains(ENABLED) || properties.bind(ENABLED) == true)
+        val enabled = label is A2uiComponentState.Success && (takesInput(properties, ENABLED))
         var open by rememberSaveable { mutableStateOf(false) }
+        // Drawn open (the ruler, the render worker): its menu open as a tap on the menu part opens it.
+        com.orchel.catalog.overlay.OpensWhenDrawnOpen { if (enabled) open = true }
         val trigger = rememberOverlayTrigger()
-        val entries = properties.get(G3Properties.menuItems).orEmpty()
+        val entries = com.orchel.catalog.g3.shownItems(properties.get(G3Properties.menuItems).orEmpty())
         // Each item's `selected` and `enabled` read in this data context (a literal or a bound boolean), and its action bound as a Menu item's.
         val values = entries.map { item ->
             MenuItemValues(
@@ -148,6 +153,7 @@ abstract class SplitButtonComponent : A2uiComponent {
                     if (raises.any { it is Raise.Dispatch }) currentActions.getOrNull(index)?.let(scope::dispatchAction)
                 }
             },
+            look = properties.lookObject(),
         )
         Draw(model, modifier)
     }

@@ -1,5 +1,16 @@
 package com.orchel.catalog.material.g3
 
+import com.orchel.catalog.material.materialTextLook
+import com.orchel.catalog.material.materialPanelLook
+import com.orchel.catalog.ref
+import com.orchel.catalog.with
+import com.orchel.catalog.PartLook
+import com.orchel.catalog.surfaceLook
+import com.orchel.catalog.glyphLook
+import com.orchel.catalog.textLook
+import com.orchel.catalog.reportLooks
+import com.orchel.catalog.overlay.overlayPanel
+import com.orchel.catalog.overlay.OpensWhenDrawnOpen
 import androidx.a2ui.compose.runtime.A2uiComponentProperties
 import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.a2ui.compose.ui.A2uiComponent
@@ -39,6 +50,7 @@ internal object MaterialPopover : A2uiComponent {
         val triggerId = properties.get(G3Properties.trigger) ?: return
         val contentId = properties.get(G3Properties.content) ?: return
         var open by rememberSaveable { mutableStateOf(false) }
+        OpensWhenDrawnOpen { open = true }
         val trigger = rememberOverlayTrigger()
         TriggerChild(triggerId, trigger, onActivate = { open = true }, expanded = open, onCollapse = { open = false }, modifier = modifier)
 
@@ -46,7 +58,9 @@ internal object MaterialPopover : A2uiComponent {
             val recipe = recipe("Popover", null, setOf("open"))
             val container = recipe.part("container")
             Surface(
-                Modifier.padding(vertical = recipe.part("containerOuter").paddingY).widthIn(max = container.width),
+                Modifier.padding(vertical = recipe.part("containerOuter").paddingY).widthIn(max = container.width).overlayPanel().reportLooks {
+                    listOf(container.surfaceLook("container", inset = true, shadowed = false).with(PartLook("container", elevation = container.elevationLevel.takeIf { it.value > 0f }, source = container.ref("elevation")?.let { mapOf("shadow" to it) }.orEmpty())))
+                },
                 shape = container.shape,
                 color = container.background,
                 border = BorderStroke(container.borderWidth, container.border),

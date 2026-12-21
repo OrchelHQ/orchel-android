@@ -13,11 +13,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.semantics.Role
+import com.orchel.catalog.LocalOrchelTokens
 import com.orchel.catalog.g2.SwitchComponent
 import com.orchel.catalog.g2.SwitchModel
 import com.orchel.catalog.g2.fillMaxWidthOrHug
 import com.orchel.catalog.recipe
+import com.orchel.catalog.glyphLook
+import com.orchel.catalog.reportLooks
+import com.orchel.catalog.surfaceLook
+import com.orchel.catalog.textLook
 import com.orchel.catalog.unstyled.focusRing
 import com.orchel.catalog.unstyled.g2.Thumb
 import com.orchel.catalog.unstyled.g2.Track
@@ -42,7 +48,10 @@ internal object OrchelSwitch : SwitchComponent() {
             modifier
                 .fillMaxWidthOrHug()
                 .heightIn(min = track.minHeight)
-                .toggleable(value = model.checked, interactionSource = interactions, indication = null, role = Role.Switch, onValueChange = model.onChange),
+                .toggleable(value = model.checked, interactionSource = interactions, indication = null, enabled = model.enabled, role = Role.Switch, onValueChange = model.onChange)
+                // Disabled (looked-controls `enabled`): the whole row at the pack's disabled opacity.
+                .alpha(if (model.enabled) 1f else LocalOrchelTokens.current.opacity.disabled)
+                .reportLooks { listOf(recipe.part("label", *if (model.description != null) arrayOf("Title") else emptyArray()).textLook("label")) },
             horizontalArrangement = Arrangement.spacedBy(track.gap),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -53,12 +62,13 @@ internal object OrchelSwitch : SwitchComponent() {
                         .focusRing(interactions, width = focused.focusRingWidth, color = focused.focusRing, shape = track.shape, offset = focused.focusRingWidth)
                         .size(track.width, track.height)
                         .background(track.background, track.shape)
-                        .border(track.borderWidth, track.border, track.shape),
+                        .border(track.borderWidth, track.border, track.shape)
+                        .reportLooks { listOf(track.surfaceLook("track")) },
                 ) {
                     Thumb {
                         // The thumb's slot is the track's height, so the disc stays centred at any size.
                         Box(Modifier.size(track.height), contentAlignment = Alignment.Center) {
-                            Box(Modifier.size(thumb.width, thumb.height).background(thumb.background, thumb.shape))
+                            Box(Modifier.size(thumb.width, thumb.height).background(thumb.background, thumb.shape).reportLooks { listOf(thumb.surfaceLook("thumb")) })
                         }
                     }
                 }

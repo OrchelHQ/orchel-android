@@ -35,6 +35,9 @@ import com.orchel.catalog.LocalNavigationSelection
 import com.orchel.catalog.LocalWindowClasses
 import com.orchel.catalog.currentWindowClasses
 import com.orchel.catalog.g1.GutterInset
+import com.orchel.catalog.g1.BodyTop
+import com.orchel.catalog.g1.LocalBodyTop
+import com.orchel.catalog.g1.LocalScaffoldTopClear
 import com.orchel.catalog.g1.LocalSurfaceViewport
 import com.orchel.catalog.g1.screenGutter
 import com.orchel.catalog.g1.LocalSurfaceScroll
@@ -54,7 +57,7 @@ import com.orchel.core.state.WindowClasses
  * Renders the surface [surfaceId] owned by [renderer]; failures show value-free native text. The
  * host may own [scrollState] so a surface it takes off screen and back (another pushed over it,
  * then back) returns to the same place. The surface
- * scrolls as a whole (its lists are eager, see `PackList`), unless its root is a `Scaffold`, which
+ * scrolls as a whole (its lists lie in its scroll, a long one composing only the rows in view, see `PackList`), unless its root is a `Scaffold`, which
  * scrolls its body, so every control stays reachable at large
  * font scales, a screen reader's scroll requests land within two frames (see [surfaceScroll]),
  * its overlays are drawn by one [OverlayHost] above the scrolling content,
@@ -79,7 +82,7 @@ import com.orchel.core.state.WindowClasses
  * the screen while longer content scrolls ([SurfaceRoot]).
  *
  * The surface is drawn by AndroidX's `A2uiSurface`, which lives in the Material A2UI artifact
- * (`material3-a2ui`, 1.0.0-alpha02): the non-Material A2UI artifacts have no surface composable, only
+ * (`material3-a2ui`, 1.0.0-alpha03): the non-Material A2UI artifacts have no surface composable, only
  * its parts. Its loading indicator and root transition read the `MaterialTheme` each pack's theme
  * sets, so they follow the pack's colours.
  *
@@ -108,6 +111,7 @@ fun OrchelSurface(
         renderer.pane(surfaceId, pane)
     }
     val selections by renderer.selections.collectAsState()
+    val hiddenRoutes by renderer.hiddenRoutes.collectAsState()
     CompositionLocalProvider(
         // In a pane the surface's components lay out at the pane's width class (canonical-layouts).
         LocalWindowClasses provides (pane?.let { classes.copy(width = it) } ?: classes),
@@ -115,6 +119,9 @@ fun OrchelSurface(
         com.orchel.catalog.LocalActionWaits provides renderer.waits,
         com.orchel.catalog.LocalInputLeaves provides androidx.compose.runtime.remember(renderer, surfaceId) { renderer.inputLeaves(surfaceId) },
         com.orchel.catalog.LocalShownRoute provides renderer.shownRoute(surfaceId),
+        com.orchel.catalog.LocalHiddenRoutes provides hiddenRoutes,
+        // sdk-icons-from-data: the icons of the release the surface's definition came with.
+        com.orchel.catalog.icons.LocalIconBook provides renderer.iconsOf(surfaceId),
     ) {
         SurfaceFrame(renderer, surfaceId, diagnostics, modifier, scrollState)
     }
@@ -153,7 +160,17 @@ private fun SurfaceFrame(
             OverlayHost(modifier.then(placed)) {
                 if (root?.scaffold == true) {
                     // A root Scaffold fills the space given and scrolls its own body; a scroll around it would leave it no bottom to pin to.
-                    CompositionLocalProvider(LocalSurfaceScroll provides scrollState) { SurfaceContent(surface, diagnostics, Modifier.padding(top = clear)) }
+                    // With no `top`, the Scaffold takes the status bar's clearance inside its body, so a `bleed: edges` head can reach behind it (catalog-reach).
+                    if (root.scaffoldTop && !root.lookedTop) {
+                        CompositionLocalProvider(LocalSurfaceScroll provides scrollState) { SurfaceContent(surface, diagnostics, Modifier.padding(top = clear)) }
+                    } else {
+                        CompositionLocalProvider(LocalSurfaceScroll provides scrollState, LocalScaffoldTopClear provides clear) { SurfaceContent(surface, diagnostics, Modifier) }
+                    }
+                } else if (root?.styled == true) {
+                    // sdk-style: a styled root is its own box, laid bare below the status bar's clearance; it scrolls when taller.
+                    CompositionLocalProvider(LocalSurfaceViewport provides Dp.Unspecified, LocalBodyTop provides null) {
+                        SurfaceContent(surface, diagnostics, Modifier.surfaceScroll(scrollState, scope).fillMaxWidth().padding(top = clear))
+                    }
                 } else {
                     // A root with no top bar first keeps its content a gutter below the surface's top,
                     // after any status-bar clearance (design-foundations); a hero image starts at the top itself.
@@ -166,7 +183,8 @@ private fun SurfaceFrame(
                         // inside the scroll so what bleeds reaches the edge; at medium and expanded width the
                         // body stops at the pack's content width, centred.
                         GutterInset { inset ->
-                            CompositionLocalProvider(LocalSurfaceViewport provides viewport) {
+                            // A root Column's direct children may bleed to the edges, its first to the top behind the status bar (catalog-reach).
+                            CompositionLocalProvider(LocalSurfaceViewport provides viewport, LocalBodyTop provides if (root?.column == true) BodyTop(above, clear) else null) {
                                 SurfaceContent(
                                     surface,
                                     diagnostics,

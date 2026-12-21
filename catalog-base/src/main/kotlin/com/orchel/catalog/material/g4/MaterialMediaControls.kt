@@ -1,5 +1,6 @@
 package com.orchel.catalog.material.g4
 
+import com.orchel.catalog.icons.orBlank
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,7 +23,8 @@ import androidx.compose.ui.semantics.stateDescription
 import com.orchel.catalog.Recipe
 import com.orchel.catalog.g4.G4Strings
 import com.orchel.catalog.g4.Playback
-import com.orchel.catalog.icons.OrchelIcons
+import com.orchel.catalog.icons.catalogIcon
+import com.orchel.catalog.icons.iconRole
 
 /**
  * The Material pack's media controls, for Video and AudioPlayer (part `controls`), drawn by the
@@ -38,17 +40,17 @@ internal fun MaterialMediaControls(playback: Playback, recipe: Recipe, modifier:
     var dragging by remember { mutableStateOf<Float?>(null) }
     val duration = playback.durationMs.toFloat()
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(time.gap)) {
-        val (icon, name) = when (playback.status) {
-            Playback.Status.PLAYING -> "pause" to G4Strings.PAUSE
-            Playback.Status.ENDED -> "replay" to G4Strings.REPLAY
-            else -> "play" to G4Strings.PLAY
+        val (icon, name) = when (playback.face) {
+            Playback.Status.PLAYING -> iconRole("pause") to playback.action
+            Playback.Status.ENDED -> iconRole("play") to playback.action
+            else -> iconRole("play") to playback.action
         }
         FilledIconButton(
             onClick = playback::toggle,
             enabled = playback.enabled,
             colors = IconButtonDefaults.filledIconButtonColors().copy(containerColor = play.background, contentColor = play.content),
         ) {
-            Icon(OrchelIcons.get(icon)!!, contentDescription = name)
+            Icon(catalogIcon(icon).orBlank(), contentDescription = name)
         }
         Slider(
             value = dragging ?: playback.positionMs.toFloat().coerceIn(0f, duration.coerceAtLeast(0f)),

@@ -1,5 +1,6 @@
 package com.orchel.catalog.orchel.g2
 
+import com.orchel.catalog.icons.iconRole
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -60,6 +61,12 @@ internal object OrchelSplitButton : SplitButtonComponent() {
     @Composable
     override fun Draw(model: SplitButtonModel, modifier: Modifier) {
         val recipe = recipe("SplitButton", null, setOfNotNull(if (model.open) "expanded" else "collapsed", "disabled".takeUnless { model.enabled }))
+        // census-batch-6: a looked SplitButton draws its two parts by its look under every drawer set; the menu stays the pack's.
+        model.look?.let {
+            com.orchel.catalog.style.LookSplitButton(model, it, modifier)
+            Menu(model, recipe)
+            return
+        }
         Row(modifier, horizontalArrangement = Arrangement.spacedBy(recipe.part("container").gap), verticalAlignment = Alignment.CenterVertically) {
             Part(model, recipe, "primary", model.onPrimary, Modifier) { ink ->
                 val primary = recipe.part("primary", *model.details)
@@ -71,7 +78,7 @@ internal object OrchelSplitButton : SplitButtonComponent() {
             }
             Part(model, recipe, "trailing", model.toggle, Modifier.overlayTrigger(model.trigger), semantics = { model.trailingSemantics(this) }) { ink ->
                 val trailing = recipe.part("trailing", *model.details)
-                Glyph(if (model.open) "expandLess" else "expandMore", ink, size = trailing.iconSize)
+                Glyph(iconRole(if (model.open) "expandLess" else "expandMore"), ink, size = trailing.iconSize)
             }
         }
         Menu(model, recipe)
@@ -93,6 +100,10 @@ internal object OrchelSplitButton : SplitButtonComponent() {
         val style = recipe.live(interactions).part(part, *details)
         // Disabled is the state's own fill and content, whatever the style (a style's detail would otherwise win over it).
         val off = recipe.part(part).takeUnless { model.enabled }
+        // The enabled fill and content, read whatever the state (the honoured `primaryTonal.background` and
+        // `.content`); disabled draws `off`'s.
+        val fill = style.background
+        val ink = style.content
         val focused = recipe.with("focused").part(part, *details)
         val visual = style.height.takeOrElse { style.minHeight }
         UnstyledButton(
@@ -107,11 +118,12 @@ internal object OrchelSplitButton : SplitButtonComponent() {
                 .sizeIn(minWidth = style.minWidth, minHeight = visual)
                 .alpha(style.alpha)
                 .packShadow(style.elevation, style.shape)
-                .partSurface(style, fill = off?.background ?: style.background),
+                .partSurface(style, fill = off?.background ?: fill),
             indication = recipe.indication(part, *details),
             interactionSource = interactions,
         ) {
-            CompositionLocalProvider(LocalOrchelContentColor provides (off?.content ?: style.content)) { content(off?.content ?: style.content) }
+            val shown = off?.content ?: ink
+            CompositionLocalProvider(LocalOrchelContentColor provides shown) { content(shown) }
         }
     }
 
@@ -162,7 +174,7 @@ internal object OrchelSplitButton : SplitButtonComponent() {
                 Glyph(item.icon, content, size = row.iconSize)
                 BasicText(item.label, Modifier.weight(1f), style = row.type.copy(color = content))
                 // A check place only when the item has `selected`; the mark shows while it is on.
-                if (item.selected != null) Glyph("check", content, size = row.iconSize, modifier = Modifier.alpha(if (item.selected) 1f else 0f))
+                if (item.selected != null) Glyph(iconRole("check"), content, size = row.iconSize, modifier = Modifier.alpha(if (item.selected) 1f else 0f))
             }
         }
     }

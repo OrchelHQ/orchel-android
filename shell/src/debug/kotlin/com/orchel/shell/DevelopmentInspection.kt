@@ -58,7 +58,7 @@ internal fun DevelopmentInspection(shell: FlowShell) {
                     val component = (request["component"] as? JsonPrimitive)?.content ?: continue
                     val digest = (request["digest"] as? JsonPrimitive)?.content ?: continue
                     val paths = (request["paths"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content } ?: continue
-                    if (!digest.matches(Regex("[0-9a-f]{64}")) || !component.matches(Regex("[A-Za-z][A-Za-z0-9_-]{0,63}")) ||
+                    if (!digest.matches(Regex("[0-9a-f]{64}")) || !com.orchel.core.profile.BaseProfile.componentIdPattern.matches(component) ||
                         paths.size > 16 || paths.any { it.length > 256 || !it.startsWith("/") }) continue
                     shell.inspectDevelopment(nonce,surface,component,digest,paths)
                 }

@@ -33,6 +33,7 @@ import com.orchel.core.transport.BindingResolver
 import com.orchel.core.transport.CompositionClient
 import com.orchel.core.transport.FindingReporter
 import com.orchel.core.transport.SessionProvider
+import com.orchel.core.update.MinimumVersionSource
 import com.orchel.renderer.SurfaceRenderer
 import java.util.UUID
 import kotlin.time.Duration
@@ -67,6 +68,10 @@ sealed interface ShellStatus {
     data class Unsupported(val code: String) : ShellStatus
     /** Nothing from the service could be shown; the installed Tier 0 template is, without any value (hot-bundle-delivery). */
     data class Fallback(val code: String) : ShellStatus
+    /** The root's route is off (screen-availability): a live screen the server stopped, which an action's replace made the root. */
+    data object Unavailable : ShellStatus
+    /** The root's screen names components this build lacks (native-components, D5): "Update the app to use this", with the store link. */
+    data class UpdateRequired(val components: List<String>) : ShellStatus
 }
 
 /** The core's [CoreShellUiState], with Android's [ShellStatus]. */
@@ -173,14 +178,27 @@ class FlowShell(
     val files: DeviceFiles? = null,
     /** The nearby-device list the shell's screen draws; the Bluetooth plugin is given the same one. */
     val picker: DevicePicker = DevicePicker.shared,
+    /**
+     * Where the environment's minimum app version is read (store-release): by default the transport
+     * itself when it reads the Registry, so a host has nothing to set. Null reads none.
+     */
+    minimumVersion: MinimumVersionSource? = sessions as? MinimumVersionSource,
 ) : ViewModel() {
 
     internal val diagnostics: DiagnosticsSink = developmentSink(diagnostics) { bundles.activeActions().all }
+
+    /** The active release's pictures, which [FlowShellScreen] provides to every surface (release-pictures). */
+    val assets: com.orchel.catalog.media.OrchelAssets = com.orchel.catalog.media.OrchelAssets.fromRelease(bundles)
 
     private val _activePack = MutableStateFlow(fallbackPack)
 
     /** The pack in effect: the active bundle's, or the fallback. The chrome and the next surface draw in it; [Theme] provides it to the host. */
     val activePack: StateFlow<CatalogPack> = _activePack.asStateFlow()
+
+    private val _activeIcons = MutableStateFlow<com.orchel.catalog.icons.IconBook?>(null)
+
+    /** The active release's icons (sdk-icons-from-data), which the chrome's catalog components draw with; null before any release. */
+    val activeIcons: StateFlow<com.orchel.catalog.icons.IconBook?> = _activeIcons.asStateFlow()
 
     /** The root's scroll position, kept while another surface is on top so back returns to the same place. */
     var rootScroll: ScrollState = ScrollState(0)
@@ -231,6 +249,10 @@ class FlowShell(
             _activePack.value = next
             renderer.activate(next)
         }
+        override fun icons(icons: com.orchel.core.icons.ReleaseIcons?) {
+            renderer.icons(icons)
+            _activeIcons.value = icons?.let(com.orchel.catalog.icons.IconBook::of)
+        }
     }
 
     private val scroll = object : RootScroll {
@@ -267,7 +289,7 @@ class FlowShell(
     /** What the actions show and offer; the screen draws the undo bar and the notice from it. */
     val actionView: StateFlow<ActionView> get() = controller.actionView
 
-    /** True once the stored bundle or the host's seed has been verified and adopted: a sign-in advertises it, and [Theme] draws its pack from the first frame. */
+    /** True once the stored release or the app's baseline has been verified and adopted: a sign-in advertises it, and [Theme] draws its pack from the first frame. */
     internal val bundleRestored: StateFlow<Boolean> get() = controller.bundleRestored
 
     /** What the built-in account requests show; for an app without accounts, nobody. */
@@ -282,9 +304,30 @@ class FlowShell(
      */
     val panes: StateFlow<PaneLayout> = controller.panes.mapState { it.android() }
 
+    private val _minimumAppVersion = MutableStateFlow<Long?>(null)
+
+    /**
+     * The minimum Android version code of the session's environment, or null (store-release). Read
+     * each time a session opens under a different bundle profile or environment; the screen compares
+     * it with the installed version and offers Play's update or blocks the app ([UpdateGate]).
+     */
+    val minimumAppVersion: StateFlow<Long?> = _minimumAppVersion.asStateFlow()
+
     init {
         controller.start()
         viewModelScope.launch { controller.actionView.collect { actionsDrawn.intValue++ } }
+        // The routes whose controls are not drawn (screen-availability), as the controller judges them.
+        viewModelScope.launch { controller.hiddenRoutes.collect(renderer::hide) }
+        if (minimumVersion != null) {
+            viewModelScope.launch {
+                sessions.session
+                    .map { session -> session?.contract?.let { c -> c.bundle?.profile?.let { p -> c.knownEnvironment?.let { e -> p to e } } } }
+                    .distinctUntilChanged()
+                    .collect { where ->
+                        if (where != null) _minimumAppVersion.value = minimumVersion.minimumAppVersion(where.first, where.second, UPDATE_PLATFORM)
+                    }
+            }
+        }
     }
 
     /** The host's request option for the root's composition, kept across process death; it is not part of the session. */
@@ -427,6 +470,8 @@ private fun CoreShellStatus.android(): ShellStatus = when (this) {
     is CoreShellStatus.Failure -> ShellStatus.Failure(code)
     is CoreShellStatus.Unsupported -> ShellStatus.Unsupported(code)
     is CoreShellStatus.Fallback -> ShellStatus.Fallback(code)
+    CoreShellStatus.Unavailable -> ShellStatus.Unavailable
+    is CoreShellStatus.UpdateRequired -> ShellStatus.UpdateRequired(components)
 }
 
 private fun CoreShellUiState.android() = ShellUiState(subject, contract, bundle, scenario, status.android(), rootVisible, depth)

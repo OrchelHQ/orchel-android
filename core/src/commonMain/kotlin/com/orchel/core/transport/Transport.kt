@@ -51,6 +51,11 @@ enum class FailureCode {
      * session's, superseded, unknown or out of range; 422).
      */
     HANDLE_INVALID,
+    /**
+     * The service refused a surface's load because the route's screen is off (screen-availability; 422):
+     * the shell pops the entry or shows it unavailable, and the route is off from then on.
+     */
+    ROUTE_OFF,
     /** The service refused an undo: the operation cannot be reversed now (422). */
     UNDO_UNAVAILABLE,
     /** The trust zone refused an action with a code of its own, carried in [Fetched.Failed.refusal] (422). */
@@ -59,8 +64,12 @@ enum class FailureCode {
 
 sealed interface Fetched<out T> {
     data class Ok<T>(val value: T, val bytes: Int) : Fetched<T>
-    /** [refusal] is the free code of a [FailureCode.REFUSED]; it matches the contract's code pattern. */
-    data class Failed(val code: FailureCode, val status: Int? = null, val refusal: String? = null) : Fetched<Nothing>
+    /**
+     * [refusal] is the free code of a [FailureCode.REFUSED]; it matches the contract's code pattern.
+     * [has] is an [FailureCode.OVERSIZED] body's length in bytes when the server declared it
+     * (`Content-Length`): the body itself is read only to one past the bound.
+     */
+    data class Failed(val code: FailureCode, val status: Int? = null, val refusal: String? = null, val has: Long? = null) : Fetched<Nothing>
 }
 
 interface SessionProvider {
@@ -108,12 +117,19 @@ interface BindingResolver {
 interface FindingReporter {
     suspend fun report(session: Session, loadId: String, code: String): Fetched<Unit>
     suspend fun reportBundle(session: Session, bundle: BundleRef, code: String): Fetched<Unit>
+
+    /**
+     * A screen of [bundle] this build cannot draw (native-components, D5): `SCREEN_UPDATE_REQUIRED`
+     * with its template id and the components it lacks. Not a refusal of the release. A reporter that
+     * does not send it answers Ok.
+     */
+    suspend fun reportScreen(session: Session, bundle: BundleRef, screen: String, components: List<String>): Fetched<Unit> = Fetched.Ok(Unit, 0)
 }
 
 /**
- * The exact bytes the Registry served for a bundle, with their signature; verified before parsing.
- * [keyId] names the key that signed it (`X-Orchel-Key-Id`; registry-signing-keys), the development
- * key's when the Registry sent none.
+ * The exact bytes of a whole bundle document with its signature, as the native preview's render job
+ * carries one ([com.orchel.core.bundle.BundleVerifier.verify]). A device never fetches or stores one:
+ * it takes releases in parts ([SignedIndex]). [keyId] names the key that signed it.
  */
 class SignedBundle(
     val ref: BundleRef,
@@ -122,14 +138,37 @@ class SignedBundle(
     val keyId: String = BaseProfile.Signing.KEY_ID,
 )
 
-/** Fetches a bundle version from the Registry origin. No session: bundles hold no personal data. */
+/**
+ * A release's signed index (`orchel.bundle-index/2`; bundle-parts-device) as the Registry served it:
+ * the exact bytes, their signature (`X-Orchel-Signature`) and the id of the key that made it
+ * (`X-Orchel-Key-Id`, the development key's when absent). Verified before anything is parsed.
+ */
+class SignedIndex(
+    val ref: BundleRef,
+    val bytes: ByteArray,
+    val signature: ByteArray,
+    val keyId: String = BaseProfile.Signing.KEY_ID,
+)
+
+/** Fetches a release from the Registry origin. No session: bundles hold no personal data. */
 interface BundleClient {
-    suspend fun fetchBundle(ref: BundleRef): Fetched<SignedBundle>
+    /**
+     * `GET /v1/bundles/{profile}/{version}`: the signed index, at most one download; a longer one is
+     * [FailureCode.OVERSIZED] (`BUNDLE_LIMIT` `indexBytes`).
+     */
+    suspend fun fetchIndex(ref: BundleRef): Fetched<SignedIndex>
 
     /**
-     * The Registry's keys document (`GET /v1/keys`; registry-signing-keys), read only when a bundle
+     * `GET /v1/bundles/{profile}/parts/{sha256}`: a part's (or child index's) bytes, read to the
+     * [bytes] the signed index states and no further: a longer body is [FailureCode.OVERSIZED]
+     * (`BUNDLE_LIMIT` `partBytes`). The caller checks the hash.
+     */
+    suspend fun fetchPart(profile: String, sha256: String, bytes: Int): Fetched<ByteArray>
+
+    /**
+     * The Registry's keys document (`GET /v1/keys`; registry-signing-keys), read only when an index
      * names a key the app does not trust yet. Public data, no session. A client that cannot reach it
-     * answers a failure, and such a bundle is refused `BUNDLE_SIGNATURE`.
+     * answers a failure, and such an index is refused `BUNDLE_SIGNATURE`.
      */
     suspend fun fetchKeys(): Fetched<SigningKeys> = Fetched.Failed(FailureCode.EGRESS_BLOCKED)
 }

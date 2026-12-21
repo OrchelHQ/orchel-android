@@ -1,5 +1,20 @@
 package com.orchel.catalog.material.g3
 
+import androidx.compose.ui.unit.dp
+import androidx.compose.material3.MaterialTheme
+import com.orchel.catalog.material.materialTextLook
+import com.orchel.catalog.material.materialPanelLook
+import com.orchel.catalog.ref
+import com.orchel.catalog.with
+import com.orchel.catalog.PartLook
+import com.orchel.catalog.surfaceLook
+import com.orchel.catalog.glyphLook
+import com.orchel.catalog.textLook
+import com.orchel.catalog.reportLooks
+import com.orchel.catalog.overlay.overlayPanel
+import com.orchel.catalog.overlay.OpensWhenDrawnOpen
+import com.orchel.catalog.icons.iconRole
+import androidx.compose.ui.graphics.takeOrElse
 import androidx.a2ui.compose.runtime.A2uiComponentModel
 import androidx.a2ui.compose.runtime.A2uiComponentProperties
 import androidx.a2ui.compose.runtime.A2uiComponentScope
@@ -76,8 +91,9 @@ internal object MaterialMenu : A2uiComponent {
     @Composable
     override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
         val triggerId = properties.get(G3Properties.trigger) ?: return
-        val entries = properties.get(G3Properties.menuItems).orEmpty()
+        val entries = com.orchel.catalog.g3.shownItems(properties.get(G3Properties.menuItems).orEmpty())
         var open by rememberSaveable { mutableStateOf(false) }
+        OpensWhenDrawnOpen { open = true }
         val trigger = rememberOverlayTrigger()
         val contract = menuContract(properties, entries)
         val rows = menuRows(contract, entries) { open = false }
@@ -100,9 +116,21 @@ internal object MaterialMenu : A2uiComponent {
             val recipe = recipe("Menu", null, setOf("open", "expanded"))
             val container = recipe.part("container")
             Surface(
-                Modifier.padding(vertical = recipe.part("containerOuter").paddingY),
+                Modifier.padding(vertical = recipe.part("containerOuter").paddingY).overlayPanel().reportLooks {
+                    val fill = container.background.takeOrElse { MenuDefaults.containerColor }
+                    listOf(
+                        materialPanelLook(
+                            "container", container, MenuDefaults.shape,
+                            fill = fill, fillSource = container.ref("background") ?: "platform.material.surfaceContainer",
+                            elevation = container.elevationLevel, elevationSource = container.ref("elevation") ?: "platform.material.elevationLevel2",
+                            padding = listOf(container.paddingY, 0.dp, container.paddingY, 0.dp), // layout: a report of no side inset, not a style
+                            paddings = container.ref("paddingY")?.let { mapOf("padding.y" to it) }.orEmpty(),
+                        ),
+                    )
+                },
                 shape = MenuDefaults.shape,
-                color = container.background,
+                // A fill material3 leaves to Material (its `fixed` list) is Material's own, surfaceContainer (renderer-parity).
+                color = container.background.takeOrElse { MenuDefaults.containerColor },
                 shadowElevation = container.elevationLevel,
             ) {
                 Column(
@@ -122,10 +150,13 @@ internal object MaterialMenu : A2uiComponent {
                             modifier = Modifier.fillMaxWidth().semantics {
                                 collectionItemInfo = CollectionItemInfo(index, 1, 0, 1)
                                 menuRowSemantics(row)
+                            }.reportLooks {
+                                // Material's item: labelLarge in the recipe's ink.
+                                listOf(item.materialTextLook("items", MaterialTheme.typography.labelLarge, "platform.material.labelLarge").with(item.glyphLook("items", row.icon)))
                             },
                             leadingIcon = row.icon?.let { icon -> { CatalogIcon(icon) } },
                             // A check place only when the item has `selected`; the mark shows while it is on.
-                            trailingIcon = row.selected?.let { on -> { CatalogIcon("check", modifier = Modifier.alpha(if (on) 1f else 0f)) } },
+                            trailingIcon = row.selected?.let { on -> { CatalogIcon(iconRole("check"), modifier = Modifier.alpha(if (on) 1f else 0f)) } },
                             colors = if (row.destructive || row.selected == true || !row.enabled) {
                                 MenuDefaults.itemColors(
                                     textColor = item.content, leadingIconColor = item.content, trailingIconColor = item.content,
@@ -148,7 +179,7 @@ internal object MaterialMenu : A2uiComponent {
     @OptIn(ExperimentalMaterial3ExpressiveApi::class)
     @Composable
     private fun FabMenu(fab: A2uiComponentModel, rows: List<MenuRow>, open: Boolean, setOpen: (Boolean) -> Unit, modifier: Modifier) {
-        val icon = fab.properties.get(ButtonComponent.ICON) ?: "add"
+        val icon = fab.properties.get(ButtonComponent.ICON) ?: iconRole("add")
         val name = fab.properties.get(ButtonComponent.CHILD)?.let { childText(fab.scope.observeA2uiComponentState(it)) }
         val action = with(fab.scope) { boundButtonAction(fab.properties) }
         val currentAction by rememberUpdatedState(action)
@@ -168,7 +199,7 @@ internal object MaterialMenu : A2uiComponent {
                     },
                 ) {
                     val progress = checkedProgress
-                    CatalogIcon(if (progress > 0.5f) "close" else icon, modifier = Modifier.animateIcon({ progress }))
+                    CatalogIcon(if (progress > 0.5f) iconRole("close") else icon, modifier = Modifier.animateIcon({ progress }))
                 }
             },
             modifier = modifier,
@@ -181,7 +212,7 @@ internal object MaterialMenu : A2uiComponent {
                     text = {
                         Row(horizontalArrangement = Arrangement.spacedBy(item.gap), verticalAlignment = Alignment.CenterVertically) {
                             Text(row.label)
-                            if (row.selected == true) CatalogIcon("check")
+                            if (row.selected == true) CatalogIcon(iconRole("check"))
                         }
                     },
                     icon = { row.icon?.let { CatalogIcon(it) } },

@@ -16,8 +16,9 @@ import kotlinx.serialization.json.doubleOrNull
 
 /**
  * The device's v0.9 adapter (a2ui-1-0): Orchel stores, serves, signs and validates A2UI 1.0, but the
- * AndroidX library the SDK draws through (`1.0.0-alpha02`, the library's version, not the wire's)
- * parses only the v0.9 wire. Each message the validator accepted is converted here immediately before
+ * AndroidX library the SDK draws through (`1.0.0-alpha03`, the library's version, not the wire's;
+ * still `A2uiProtocolConstants.PROTOCOL_VERSION = "v0.9"`, read 16 December 2026) parses only the
+ * v0.9 wire. Each message the validator accepted is converted here immediately before
  * the AndroidX processor, and nowhere else. **Deleted the day AndroidX ships a 1.0 renderer**: the
  * renderer then hands it the validated messages as they are.
  *

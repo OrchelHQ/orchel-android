@@ -1,6 +1,9 @@
 package com.orchel.catalog.orchel.g3
 
 import androidx.compose.foundation.layout.Arrangement
+import com.orchel.catalog.surfaceLook
+import com.orchel.catalog.reportLooks
+import com.orchel.catalog.overlay.overlayPanel
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -46,10 +49,12 @@ internal object OrchelAlert : AlertComponent() {
                     .padding(horizontal = outer.paddingX, vertical = outer.paddingY)
                     .widthIn(max = modal.part("container").width)
                     .partPanel(container)
+                    .overlayPanel()
+                    .reportLooks { listOf(container.surfaceLook("container", inset = true)) }
                     .padding(horizontal = container.paddingX, vertical = container.paddingY),
             ) {
-                OrchelText(model.title, title, Modifier.fillMaxWidth().semantics { heading() })
-                if (model.text != null) OrchelText(model.text, text, Modifier.fillMaxWidth().padding(top = title.gap))
+                OrchelText(model.title, title, Modifier.fillMaxWidth().semantics { heading() }.textLooks(title, "title"))
+                if (model.text != null) OrchelText(model.text, text, Modifier.fillMaxWidth().padding(top = title.gap).textLooks(text, "text"))
                 FlowRow(
                     Modifier.fillMaxWidth().padding(top = container.paddingY),
                     horizontalArrangement = Arrangement.spacedBy(actions.gap, Alignment.End),
@@ -57,7 +62,7 @@ internal object OrchelAlert : AlertComponent() {
                 ) {
                     for (answer in model.answers) {
                         val details = listOf(answer.detail).filter(String::isNotEmpty).toTypedArray()
-                        OrchelTarget(recipe, "actions", onClick = answer.press, modifier = Modifier.answerFocus(answer), details = details) {
+                        OrchelTarget(recipe, "actions", onClick = answer.press, modifier = Modifier.answerFocus(answer).targetLooks(recipe.part("actions", *details), "actions"), details = details) {
                             BasicText(answer.label, style = recipe.part("actions", *details).text)
                         }
                     }

@@ -26,10 +26,17 @@ android {
         getByName("androidTest").res.directories.add("src/androidTest/res-samples")
         // The harness and the gallery fixture both the instrumented and the JVM tests drive (jvm-screenshots).
         getByName("androidTest").kotlin.directories.add("src/testShared/kotlin")
+        // The core's test releases in parts (bundle-parts-device), for the hot-bundle font test.
+        getByName("androidTest").kotlin.directories.add("../core/src/testShared/kotlin")
         getByName("test").kotlin.directories.add("src/testShared/kotlin")
+        // The core's test releases (bundle-parts-registry): the worker's fixture is the published release, read through its parts.
+        getByName("test").kotlin.directories.add("../core/src/testShared/kotlin")
         // On the JVM the goldens are read from the classpath, and the sample media from the test's resources.
         getByName("test").resources.directories.add("../core/src/commonTest/resources/contracts")
         getByName("test").res.directories.add("src/androidTest/res-samples")
+        // census-batch-3's styled-depth: its drawn effect pictures as the app's compiled assets (scripts/sync-contracts.sh).
+        getByName("test").res.directories.add("src/test/res-design")
+        getByName("androidTest").res.directories.add("src/test/res-design")
         // A store build's project fonts (project-fonts) as the host plugin writes them, `orchel/fonts.json`
         // and `orchel/fonts/`, for both runners' `ProjectFontsScenarios`.
         getByName("test").assets.directories.add("src/testShared/assets")
@@ -89,6 +96,14 @@ dependencies {
     testImplementation(libs.compose.ui.test.junit4)
     testImplementation(libs.compose.ui.test.manifest)
     testImplementation(libs.androidx.test.ext.junit)
+
+    // The render worker's app catalog (native-components, change 8): a compiled `:catalog` module's
+    // classes jar, and any jar it needs, on the worker's classpath when -PorchelAppCatalogJars names
+    // them (path-separated); its AppCatalog class is installed before the first render.
+    // scripts/render-worker.sh passes them; without the property the worker draws the base alone.
+    providers.gradleProperty("orchelAppCatalogJars").orNull?.takeIf { it.isNotBlank() }?.let { jars ->
+        testRuntimeOnly(files(jars.split(File.pathSeparator)))
+    }
 
     // The checks the renderer's suites and a host's generated contract tests share.
     androidTestImplementation(project(":catalog-testing"))

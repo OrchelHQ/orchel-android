@@ -1,5 +1,8 @@
 package com.orchel.catalog.material.g1
 
+import com.orchel.catalog.g1.mediaStatus
+import com.orchel.catalog.g1.LoadingAsset
+import com.orchel.catalog.g1.ownSize
 import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.size
@@ -33,15 +36,17 @@ internal object MaterialIcon : IconContract() {
     @Composable
     override fun A2uiComponentScope.Draw(glyph: IconGlyph, description: String?, size: G1Size, tone: TextTone?, modifier: Modifier) {
         val style = recipe("Icon").part("glyph", size.detail, tone?.detail.orEmpty())
-        val named = (if (description == null) modifier.semantics { hideFromAccessibility() } else modifier).size(style.iconSize)
+        val named = (if (description == null) modifier.semantics { hideFromAccessibility() } else modifier).ownSize().size(style.iconSize)
         val color = tonedContent(tone?.wire, style.content, LocalContentColor.current)
         val asset = glyph.asset
         if (asset != null) {
-            val painter = rememberMediaImage(asset, setOf(MediaSource.ASSET)).painter ?: return
-            Image(painter, contentDescription = null, modifier = named.semantics { if (description != null) contentDescription = description }, contentScale = ContentScale.Fit, colorFilter = if (tone != null) ColorFilter.tint(color) else null)
+            val image = rememberMediaImage(asset, setOf(MediaSource.ASSET))
+            // While it loads, its room, saying so (what the render worker waits on); unavailable, nothing.
+            val painter = image.painter ?: return LoadingAsset(image, named, description)
+            Image(painter, contentDescription = null, modifier = named.semantics { if (description != null) contentDescription = description; mediaStatus = image.status }, contentScale = ContentScale.Fit, colorFilter = if (tone != null) ColorFilter.tint(color) else null)
             return
         }
         val vector = catalogIcon(glyph.name ?: return, style.iconSize, glyph.filled) ?: return
-        Icon(imageVector = vector, contentDescription = description, modifier = named, tint = color)
+        Icon(painter = vector, contentDescription = description, modifier = named, tint = color)
     }
 }

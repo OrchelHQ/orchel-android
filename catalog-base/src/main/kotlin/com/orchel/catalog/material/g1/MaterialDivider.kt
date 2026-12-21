@@ -31,8 +31,8 @@ import com.orchel.catalog.recipe
 
 /**
  * [com.orchel.catalog.Material3Pack]'s `Divider` (part `line`): Material's `HorizontalDivider` or
- * `VerticalDivider` in Material's divider colour (the preset's `outlineVariant`, 3:1 on every
- * surface), hidden from accessibility. A vertical divider fills a row of bounded height, and in a
+ * `VerticalDivider` in Material's divider colour (`outlineVariant`, the pack's `border.divider`: a
+ * decorative hairline, as Material 3 draws it), hidden from accessibility. A vertical divider fills a row of bounded height, and in a
  * row that wraps (no child weighted) its line's height. In a row whose children share its width (a
  * `weight`, a filling spacer, a stretched justify) and whose height is open, it is the recipe's
  * `minHeight`: that row cannot give a child its height without intrinsics ([verticalDividerHeight],

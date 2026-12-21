@@ -27,7 +27,7 @@ class OrchelTokens(
     val size: OrchelSizes,
     /** Material's state-layer strengths; a recipe that names a state's colour draws no layer. */
     val opacity: OrchelOpacity,
-    /** The elevation roles: a level each (`tonal`, `none`) or shadow layers (`shadow`), drawn by [com.orchel.catalog.orchel.packShadow]. */
+    /** The elevation roles: a level each (`tonal`, `none`) or shadow layers (`shadow`), drawn by [com.orchel.catalog.orchel.packShadow] through the one shadow drawer. */
     val elevation: OrchelElevation,
     /** The motion presets by purpose (brief 4.9); `.spec()` turns one into an animation. */
     val motion: OrchelMotion,

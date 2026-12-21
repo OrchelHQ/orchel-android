@@ -19,6 +19,15 @@ internal expect fun PlatformFile.deleteFile(): Boolean
 /** Renames this file to [to] in one step, replacing it; true when it was renamed. */
 internal expect fun PlatformFile.renameFileTo(to: PlatformFile): Boolean
 internal expect fun PlatformFile.readFileBytes(): ByteArray
+
+/** The file's length in bytes, read from the file system without opening it; null when it is not a file. */
+internal expect fun PlatformFile.fileSize(): Long?
+
+/** The names in this folder, none when it is not one. */
+internal expect fun PlatformFile.listFileNames(): List<String>
+
+/** The bytes free on this file's volume for the app, or null when the platform cannot say. */
+internal expect fun PlatformFile.freeBytes(): Long?
 internal expect fun PlatformFile.writeFileBytes(bytes: ByteArray)
 
 internal fun PlatformFile.readFileText(): String = readFileBytes().decodeToString()

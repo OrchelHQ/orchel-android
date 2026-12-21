@@ -1,5 +1,7 @@
 package com.orchel.catalog.orchel.g3
 
+import com.orchel.catalog.style.lookObject
+import com.orchel.catalog.icons.iconRole
 import androidx.a2ui.compose.runtime.A2uiComponentProperties
 import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.a2ui.compose.ui.A2uiComponent
@@ -22,8 +24,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CollectionInfo
 import androidx.compose.ui.semantics.CollectionItemInfo
@@ -32,7 +34,6 @@ import androidx.compose.ui.semantics.collectionInfo
 import androidx.compose.ui.semantics.collectionItemInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import com.orchel.catalog.PartStyle
 import com.orchel.catalog.g1.unscaled
@@ -62,6 +63,8 @@ internal object OrchelSteps : A2uiComponent {
     override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
         val model = StepsModel.of(properties, properties.bind(G3Properties.current)?.toInt(), LocalDensity.current.fontScale)
         if (model.titles.isEmpty()) return
+        // census-batch-6: a looked Steps draws its look under every drawer set.
+        properties.lookObject()?.let { return com.orchel.catalog.style.LookSteps(model, it, modifier) }
         val recipe = recipe("Steps")
         val list = Modifier.semantics { collectionInfo = CollectionInfo(rowCount = model.titles.size, columnCount = 1) }
         val description = recipe.part("stepsDescription")
@@ -93,7 +96,7 @@ internal object OrchelSteps : A2uiComponent {
             val title = recipe.part("stepsTitle")
             Row(modifier.fillMaxWidth().then(list)) {
                 model.items.forEachIndexed { index, item ->
-                    Column(Modifier.weight(1f).step(model, index), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(steps.gap)) {
+                    Column(Modifier.weight(1f).heightIn(min = steps.minHeight).step(model, index), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(steps.gap)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Connector(visible = index > 0, done = index > 0 && model.connectorDone(index - 1), modifier = Modifier.weight(1f))
                             Marker(model, index)
@@ -119,10 +122,10 @@ private fun Modifier.step(model: StepsModel, index: Int): Modifier = semantics(m
 private fun markerOf(state: StepState): Pair<PartStyle, String?> {
     val recipe = recipe("Steps")
     return when (state) {
-        StepState.DONE -> recipe.part("stepsDone") to "check"
+        StepState.DONE -> recipe.part("stepsDone") to iconRole("check")
         StepState.CURRENT -> recipe.part("current") to null
         StepState.UPCOMING -> recipe.part("stepsMarker") to null
-        StepState.ERROR -> recipe.part("stepsMarker") to "close"
+        StepState.ERROR -> recipe.part("stepsMarker") to iconRole("close")
     }
 }
 
@@ -142,8 +145,8 @@ private fun Marker(model: StepsModel, index: Int) {
         contentAlignment = Alignment.Center,
     ) {
         when {
-            error != null -> catalogIcon("close", icon.iconSize)?.let {
-                Image(rememberVectorPainter(it), contentDescription = null, modifier = Modifier.size(icon.iconSize), colorFilter = ColorFilter.tint(error.content))
+            error != null -> catalogIcon(iconRole("close"), icon.iconSize)?.let {
+                Image(it, contentDescription = null, modifier = Modifier.size(icon.iconSize), colorFilter = ColorFilter.tint(error.content))
             }
             glyph != null -> OrchelIcon(glyph, marker)
             else -> BasicText("${index + 1}", style = marker.type.unscaled().copy(color = marker.content))
@@ -166,8 +169,9 @@ private fun Title(model: StepsModel, index: Int, align: TextAlign, modifier: Mod
     val title = recipe("Steps").part(if (current) "currentTitle" else "stepsTitle")
     BasicText(
         model.titles[index],
-        modifier,
-        // The current step's weight is the contract's, not the type scale's: the recipe's type, in bold.
-        style = title.text.copy(textAlign = align, fontWeight = if (current) FontWeight.SemiBold else title.type.fontWeight),
+        // The part's fill (none in the shipped packs) behind the title.
+        modifier.background(title.background.takeOrElse { Color.Transparent }),
+        // The current step's weight is its recipe type's (`currentTitle`, emphasized in the orchel pack).
+        style = title.text.copy(textAlign = align),
     )
 }

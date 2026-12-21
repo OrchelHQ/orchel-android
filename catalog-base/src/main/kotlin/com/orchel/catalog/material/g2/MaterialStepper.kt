@@ -1,7 +1,13 @@
 package com.orchel.catalog.material.g2
 
+import com.orchel.catalog.LocalOrchelTokens
+import androidx.compose.ui.draw.alpha
+import com.orchel.catalog.g1.ownSize
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -19,6 +25,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.takeOrElse
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.takeOrElse
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -28,8 +38,12 @@ import com.orchel.catalog.Recipe
 import com.orchel.catalog.g2.StepperComponent
 import com.orchel.catalog.g2.StepperModel
 import com.orchel.catalog.g2.stepperValue
-import com.orchel.catalog.icons.OrchelIcons
+import com.orchel.catalog.icons.catalogIcon
+import com.orchel.catalog.icons.iconRole
 import com.orchel.catalog.recipe
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.material3.LocalRippleConfiguration
+import androidx.compose.material3.RippleConfiguration
 
 /**
  * [com.orchel.catalog.Material3Pack]'s `Stepper` (parts `label`, `decrement`, `value`, `increment`,
@@ -51,7 +65,8 @@ internal object MaterialStepper : StepperComponent() {
         val recipe = recipe("Stepper")
         val label = recipe.part("label")
         if (model.compact) {
-            Box(modifier, contentAlignment = Alignment.CenterStart) { if (model.showsEmpty) Empty(model, recipe) else Pill(model, recipe) }
+            // The pill (or its empty button) is its own size: a stretching Row or Column leaves it so (renderer-parity).
+            Box(modifier.ownSize(), contentAlignment = Alignment.CenterStart) { if (model.showsEmpty) Empty(model, recipe) else Pill(model, recipe) }
             return
         }
         val value = recipe.part("value")
@@ -62,7 +77,9 @@ internal object MaterialStepper : StepperComponent() {
             horizontalArrangement = Arrangement.spacedBy(label.gap),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(model.label, style = label.type, modifier = Modifier.weight(1f).clearAndSetSemantics {})
+            // Material dims its buttons when disabled but not the words beside them: those take the pack's disabled opacity.
+            val words = if (model.enabled) 1f else LocalOrchelTokens.current.opacity.disabled
+            Text(model.label, style = label.type, modifier = Modifier.weight(1f).alpha(words).clearAndSetSemantics {})
             if (model.showsEmpty) {
                 Empty(model, recipe)
                 return@Row
@@ -72,19 +89,19 @@ internal object MaterialStepper : StepperComponent() {
                 enabled = model.canDecrement,
                 colors = IconButtonDefaults.outlinedIconButtonColors(contentColor = decrement.content),
                 border = BorderStroke(decrement.borderWidth, decrement.border.copy(alpha = decrement.alpha)),
-            ) { OrchelIcons.get("remove")?.let { Icon(it, contentDescription = "Decrease ${model.label}") } }
+            ) { catalogIcon(iconRole("remove"))?.let { Icon(it, contentDescription = "Decrease ${model.label}") } }
             Text(
                 model.shown,
                 style = value.type,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.widthIn(min = value.minWidth).focusable().stepperValue(model),
+                modifier = Modifier.widthIn(min = value.minWidth).alpha(words).focusable().stepperValue(model),
             )
             OutlinedIconButton(
                 onClick = { model.increment() },
                 enabled = model.canIncrement,
                 colors = IconButtonDefaults.outlinedIconButtonColors(contentColor = increment.content),
                 border = BorderStroke(increment.borderWidth, increment.border.copy(alpha = increment.alpha)),
-            ) { OrchelIcons.get("add")?.let { Icon(it, contentDescription = "Increase ${model.label}") } }
+            ) { catalogIcon(iconRole("add"))?.let { Icon(it, contentDescription = "Increase ${model.label}") } }
         }
     }
 
@@ -97,17 +114,25 @@ internal object MaterialStepper : StepperComponent() {
     @Composable
     private fun Pill(model: StepperModel, recipe: Recipe) {
         val value = recipe.part("value", "Compact")
-        Surface(shape = recipe.part("empty").shape, color = value.background, contentColor = value.content) {
+        Surface(
+            shape = recipe.part("empty").shape,
+            color = value.background,
+            contentColor = value.content,
+            shadowElevation = value.elevationLevel,
+            border = if (value.hasBorder) BorderStroke(value.borderWidth, value.border) else null,
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Step(model, "decrement", "remove", "Decrease ${model.label}", model.canDecrement) { model.decrement() }
+                Step(model, "decrement", iconRole("remove"), "Decrease ${model.label}", model.canDecrement) { model.decrement() }
                 Text(
                     model.shown,
                     style = value.type,
                     color = value.content,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.widthIn(min = recipe.part("value").minWidth).focusable().stepperValue(model),
+                    // A pack's disabled `valueCompact.opacity` (renderer-parity's honoured pairs); material3 writes none.
+                    modifier = Modifier.widthIn(min = value.minWidth.takeOrElse { recipe.part("value").minWidth })
+                        .alpha(partFor(model.enabled, "value", "Compact").alpha).focusable().stepperValue(model),
                 )
-                Step(model, "increment", "add", "Increase ${model.label}", model.canIncrement) { model.increment() }
+                Step(model, "increment", iconRole("add"), "Increase ${model.label}", model.canIncrement) { model.increment() }
             }
         }
     }
@@ -117,23 +142,30 @@ internal object MaterialStepper : StepperComponent() {
     private fun Step(model: StepperModel, part: String, icon: String, name: String, enabled: Boolean, onClick: () -> Unit) {
         val style = partFor(enabled, part, "Compact")
         val dimmed = style.content.copy(alpha = style.content.alpha * partFor(false, part, "Compact").alpha)
+        val fill = style.background.takeOrElse { Color.Transparent }
         IconButton(
             onClick = onClick,
             enabled = enabled,
-            colors = IconButtonDefaults.iconButtonColors(contentColor = style.content, disabledContentColor = dimmed),
-        ) { OrchelIcons.get(icon)?.let { Icon(it, contentDescription = name) } }
+            colors = IconButtonDefaults.iconButtonColors(containerColor = fill, contentColor = style.content, disabledContainerColor = fill, disabledContentColor = dimmed),
+            modifier = if (style.hasBorder) Modifier.border(style.borderWidth, style.border, CircleShape) else Modifier,
+        ) { catalogIcon(icon)?.let { Icon(it, contentDescription = name) } }
     }
 
     /** `emptyLabel` at the minimum: one Material `Button` in the `empty` part, raising the increment. */
     @Composable
     private fun Empty(model: StepperModel, recipe: Recipe) {
         val empty = recipe.part("empty")
+        // The pressed layer in the part's `overlay`: Material's ripple in that colour.
+        CompositionLocalProvider(LocalRippleConfiguration provides RippleConfiguration(color = empty.overlay)) {
         Button(
             onClick = { model.increment() },
             enabled = model.canIncrement,
             shape = empty.shape,
             colors = ButtonDefaults.buttonColors(containerColor = empty.background, contentColor = empty.content),
+            elevation = ButtonDefaults.buttonElevation(defaultElevation = empty.elevationLevel),
+            contentPadding = PaddingValues(horizontal = empty.paddingX.takeOrElse { ButtonDefaults.ContentPadding.calculateLeftPadding(LayoutDirection.Ltr) }, vertical = ButtonDefaults.ContentPadding.calculateTopPadding()),
             modifier = Modifier.heightIn(min = empty.minHeight).widthIn(min = empty.minWidth).semantics { contentDescription = model.emptyName },
         ) { Text(model.emptyLabel.orEmpty(), style = empty.type) }
+        }
     }
 }

@@ -1,5 +1,7 @@
 package com.orchel.catalog.orchel.g1
 
+import androidx.compose.ui.unit.isSpecified
+import com.orchel.catalog.g1.ownSize
 import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,11 +30,12 @@ internal object OrchelSkeleton : SkeletonContract() {
     override fun A2uiComponentScope.Draw(shape: SkeletonShape, lines: Int, modifier: Modifier) {
         val recipe = recipe("Skeleton", states = setOf("busy"))
         val hidden = modifier.clearAndSetSemantics { hideFromAccessibility() }
+        // A shape the pack sizes keeps its size in a stretching Row or Column (renderer-parity).
         when (shape) {
             SkeletonShape.Text -> {
                 val style = recipe.part("placeholderText")
                 val lineHeight = with(LocalDensity.current) { style.type.lineHeight.toDp() }
-                Column(hidden.width(style.width), verticalArrangement = Arrangement.spacedBy(lineHeight / 3)) {
+                Column(hidden.ownSize(width = style.width.isSpecified, height = false).width(style.width), verticalArrangement = Arrangement.spacedBy(lineHeight / 3)) {
                     for (line in 0 until lines) {
                         val width = if (line == lines - 1 && lines > 1) 0.6f else 1f
                         Box(Modifier.fillMaxWidth(width).height(lineHeight * 0.66f).skeletonFill(style.background, style.overlay, style.shape))
@@ -41,11 +44,11 @@ internal object OrchelSkeleton : SkeletonContract() {
             }
             SkeletonShape.Rect -> {
                 val style = recipe.part("placeholderRect")
-                Box(hidden.size(style.width, style.height).skeletonFill(style.background, style.overlay, style.shape))
+                Box(hidden.ownSize(style.width.isSpecified, style.height.isSpecified).size(style.width, style.height).skeletonFill(style.background, style.overlay, style.shape))
             }
             SkeletonShape.Circle -> {
                 val style = recipe.part("placeholderCircle")
-                Box(hidden.size(style.width, style.height).skeletonFill(style.background, style.overlay, style.shape))
+                Box(hidden.ownSize(style.width.isSpecified, style.height.isSpecified).size(style.width, style.height).skeletonFill(style.background, style.overlay, style.shape))
             }
         }
     }

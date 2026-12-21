@@ -5,6 +5,7 @@ package com.orchel.core.ios
 import com.orchel.core.action.DeclaredActions
 import com.orchel.core.bundle.BundleVerdict
 import com.orchel.core.bundle.BundleVerifier
+import com.orchel.core.bundle.ReleaseFit
 import com.orchel.core.bundle.VerifiedBundle
 import com.orchel.core.expr.Expressions
 import com.orchel.core.expr.LocalActions
@@ -70,17 +71,21 @@ object SwiftBridge {
      * without a bundle). Accepted, its messages come back as JSON text with every expression call's
      * arguments sealed ([Expressions.seal]) in `updateComponents`, as the Android renderer feeds its
      * engine, so the renderer's engine never resolves a call's arguments itself. Never for a data model.
+     * A node carrying a fallback is first resolved for this build ([ReleaseFit.resolve], native-components),
+     * so what is judged is what is drawn.
      */
     fun admit(envelope: CompositionEnvelope, bundle: VerifiedBundle?): Admission {
+        val drawable: (String) -> Boolean = { name -> bundle?.drawable(name) ?: (name in BaseProfile.components) }
+        val resolved = envelope.copy(messages = ReleaseFit.resolveMessages(envelope.messages, drawable))
         val verdict = EnvelopeValidator.validate(
-            envelope = envelope,
+            envelope = resolved,
             session = null,
             scopes = bundle?.scopes ?: ScopeSet.NONE,
             flow = bundle?.flow,
             actions = bundle?.actions ?: DeclaredActions.NONE,
         )
         if (!verdict.accepted) return Admission(verdict.findings.map { it.name }, envelope.surfaceId, null)
-        val messages = JsonArray(envelope.messages.map { if ("updateComponents" in it) Expressions.seal(it) else it })
+        val messages = JsonArray(resolved.messages.map { if ("updateComponents" in it) Expressions.seal(it) else it })
         return Admission(emptyList(), envelope.surfaceId, json.encodeToString(JsonElement.serializer(), messages))
     }
 
@@ -92,7 +97,7 @@ object SwiftBridge {
         val signed = SignedBundle(BundleRef(profile, version), bytes.toByteArray(), signature.toByteArray(), keyId)
         return when (val verdict = BundleVerifier.verify(signed, BaseProfile.advertisement())) {
             is BundleVerdict.Accepted -> BundleCheck(verdict.bundle, null)
-            is BundleVerdict.Refused -> BundleCheck(null, verdict.finding.name)
+            is BundleVerdict.Refused -> BundleCheck(null, verdict.finding.name, verdict.detail?.rule?.name, verdict.detail?.path)
         }
     }
 
@@ -221,7 +226,12 @@ class Admission(val findings: List<String>, val surfaceId: String?, val messages
 }
 
 /** A bundle that verified ([bundle]), or the approved code it was refused with ([finding]). */
-class BundleCheck(val bundle: VerifiedBundle?, val finding: String?)
+/**
+ * A bundle the core accepted ([bundle]), or the approved [finding] it was refused with and, for a
+ * signature or rules refusal, the [rule] that broke and the JSON pointer [path] to where
+ * (catalog-reach; `bundle-refusal.schema.json`), which the render worker's answer carries.
+ */
+class BundleCheck(val bundle: VerifiedBundle?, val finding: String?, val rule: String? = null, val path: String? = null)
 
 /** A pack the core accepted ([pack]), or the approved [finding] it was refused with and its [detail] (a token or part name, never a person's value). */
 class PackCheck(val pack: ResolvedPack?, val finding: String?, val detail: String?)

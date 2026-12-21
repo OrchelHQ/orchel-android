@@ -1,76 +1,254 @@
 package com.orchel.core.bundle
 
-import com.orchel.core.profile.BaseProfile
-import com.orchel.core.protocol.BundleRef
-import com.orchel.core.transport.SignedBundle
 import com.orchel.core.platform.Base64Standard
 import com.orchel.core.platform.CoreLock
+import com.orchel.core.platform.IOException
 import com.orchel.core.platform.PlatformFile
 import com.orchel.core.platform.child
 import com.orchel.core.platform.deleteFile
 import com.orchel.core.platform.fileExists
+import com.orchel.core.platform.fileSize
+import com.orchel.core.platform.freeBytes
+import com.orchel.core.platform.listFileNames
 import com.orchel.core.platform.makeDirectories
 import com.orchel.core.platform.readFileBytes
-import com.orchel.core.platform.readFileLines
 import com.orchel.core.platform.readFileText
 import com.orchel.core.platform.renameFileTo
 import com.orchel.core.platform.withLock
 import com.orchel.core.platform.writeFileBytes
 import com.orchel.core.platform.writeFileText
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
 
 /**
- * The active bundle and the one before it, on disk (hot-bundle-delivery, decision 3). Activation is
- * one rename: the new bundle is written beside the active one and swapped in, so a reader sees the
- * old bundle or the new one, never a partial file. The stored bytes are the exact bytes the Registry
- * served, with their signature and the id of the key that signed it; they are verified again when
- * read back, so a tampered file on disk is not an active bundle. A bundle stored before key ids
- * (registry-signing-keys) reads back as the development key's. Beside them are the signing keys the
- * app has learned through endorsements ([BundleTrust]), re-verified from the pins when read back.
+ * What the device remembers about its releases (`state.json`; bundle-parts-device): the [active]
+ * version and the [previous] one, the version the Registry last [chosen] and the baseline it was
+ * named over, a version [pending] its first drawn screen, and a version [refused] after two failed
+ * starts until another is named. Versions of [profile]; the baseline's own version may be any of them.
  */
-class BundleStore(private val directory: PlatformFile) {
+@Serializable
+data class BundleState(
+    val format: Int = FORMAT,
+    val profile: String? = null,
+    val active: Int? = null,
+    val previous: Int? = null,
+    val chosen: Chosen? = null,
+    val pending: Pending? = null,
+    val refused: Int? = null,
+) {
+    /** The Registry named [version] while the app carried the baseline of version [baseline] (null: none). */
+    @Serializable
+    data class Chosen(val version: Int, val baseline: Int? = null)
+
+    /** [version] was switched to and has drawn no screen yet; [starts] runs have had it active since, the switch's own included. */
+    @Serializable
+    data class Pending(val version: Int, val starts: Int)
+
+    companion object {
+        const val FORMAT = 2
+        val EMPTY = BundleState()
+    }
+}
+
+/** The store could not hold what it was given: the volume is full, or a write failed. */
+class StorageFull(val most: Long?) : Exception()
+
+/**
+ * A device's releases on disk (bundle-parts-device; the folder chosen by the SDK, never the host:
+ * Android `noBackupFilesDir/orchel/bundles/`, iOS `Application Support/Orchel/bundles/`):
+ *
+ * - `parts/<sha256>`: the parts and child indexes of the versions kept, each named by its hash;
+ * - `indexes/<version>.json` with `.sig` (base64) and `.key` (the key id): the signed indexes kept;
+ * - `staging/<sha256>`: whole, checked parts of a release still arriving, each written beside its name
+ *   and renamed into it, so nothing half-written is ever read;
+ * - `state.json`: [BundleState], replaced in one rename, which is the switch;
+ * - `learned-keys.json`: the signing keys learned through endorsements ([BundleTrust]);
+ * - `availability.json`: the server's answer about which routes are off
+ *   ([com.orchel.core.flow.KeptAvailability]; screen-availability), replaced in one rename as the state is;
+ * - `checked.json`: what the whole check said of each release kept (lazy-release), by its signed
+ *   index's hash: passed, so it is not run again at the next start, or refused, so that start steps down.
+ *
+ * Every byte read back is checked again by its reader (the index's signature, each part's hash), so a
+ * tampered file is never an active release. Files a format-1 store left (`active.bundle` and the
+ * like) are removed the first time the state is read: a device starts clean from its baseline.
+ * [free] says how many bytes the volume has for the store; tests give a figure of their own.
+ */
+class BundleStore(
+    private val directory: PlatformFile,
+    private val free: () -> Long? = { directory.freeBytes() },
+) {
     private val lock = CoreLock()
+    private val json = Json { ignoreUnknownKeys = false; explicitNulls = false; encodeDefaults = true }
+    private val parts get() = directory.child("parts")
+    private val indexes get() = directory.child("indexes")
+    private val staging get() = directory.child("staging")
+    private val stateFile get() = directory.child("state.json")
 
-    private class Slot(val name: String, directory: PlatformFile) {
-        val bytes = directory.child("$name.bundle")
-        val signature = directory.child("$name.sig")
-        val ref = directory.child("$name.ref")
-        fun exists() = bytes.fileExists() && signature.fileExists() && ref.fileExists()
-        fun delete() {
-            bytes.deleteFile(); signature.deleteFile(); ref.deleteFile()
-        }
-        fun renameTo(other: Slot) {
-            other.delete()
-            bytes.renameFileTo(other.bytes); signature.renameFileTo(other.signature); ref.renameFileTo(other.ref)
+    /** The stored state, or [BundleState.EMPTY] when there is none or it is not this format's. */
+    fun state(): BundleState = lock.withLock {
+        dropFormatOne()
+        val file = stateFile
+        if (!file.fileExists()) return@withLock BundleState.EMPTY
+        try {
+            json.decodeFromString(BundleState.serializer(), file.readFileText()).takeIf { it.format == BundleState.FORMAT } ?: BundleState.EMPTY
+        } catch (_: SerializationException) {
+            BundleState.EMPTY
+        } catch (_: IllegalArgumentException) {
+            BundleState.EMPTY
+        } catch (_: IOException) {
+            BundleState.EMPTY
         }
     }
 
-    private val active get() = Slot("active", directory)
-    private val previous get() = Slot("previous", directory)
-    private val incoming get() = Slot("incoming", directory)
-
-    fun activeRef(): BundleRef? = lock.withLock { readRef(active) }
-
-    fun previousRef(): BundleRef? = lock.withLock { readRef(previous) }
-
-    /** The active bundle's bytes and signature, or null when none is stored or the files are incomplete. */
-    fun active(): SignedBundle? = lock.withLock { read(active) }
-
-    fun previous(): SignedBundle? = lock.withLock { read(previous) }
-
-    /** Keeps the active bundle as the previous one and makes [bundle] active, in one swap. */
-    fun activate(bundle: SignedBundle) = lock.withLock {
+    /** Replaces the state in one rename: a reader sees the old state or the new one. */
+    fun writeState(state: BundleState) = lock.withLock {
         directory.makeDirectories()
-        val slot = incoming
-        slot.delete()
-        slot.bytes.writeFileBytes(bundle.bytes)
-        slot.signature.writeFileText(Base64Standard.encode(bundle.signature))
-        slot.ref.writeFileText("${bundle.ref.profile}\n${bundle.ref.version}\n${bundle.keyId}\n")
-        if (active.exists()) active.renameTo(previous)
-        slot.renameTo(active)
+        replace(stateFile, json.encodeToString(BundleState.serializer(), state).encodeToByteArray())
     }
 
-    /** Removes the active bundle (it failed verification when read back); the previous one stays previous. */
-    fun discardActive() = lock.withLock { active.delete() }
+    /** The kept index of [version]: its bytes, signature and key id; null when not kept or incomplete. */
+    fun index(version: Int): StoredIndex? = lock.withLock {
+        val bytes = indexes.child("$version.json")
+        val signature = indexes.child("$version.sig")
+        val key = indexes.child("$version.key")
+        if (!bytes.fileExists() || !signature.fileExists() || !key.fileExists()) return@withLock null
+        try {
+            StoredIndex(bytes.readFileBytes(), Base64Standard.decode(signature.readFileText().trim()), key.readFileText().trim())
+        } catch (_: IllegalArgumentException) {
+            null
+        } catch (_: IOException) {
+            null
+        }
+    }
+
+    /** Keeps the index of [version], each file written beside its name and renamed into it. */
+    fun keepIndex(version: Int, index: StoredIndex) = lock.withLock {
+        indexes.makeDirectories()
+        try {
+            replace(indexes.child("$version.json"), index.bytes)
+            replace(indexes.child("$version.sig"), Base64Standard.encode(index.signature).encodeToByteArray())
+            replace(indexes.child("$version.key"), index.keyId.encodeToByteArray())
+        } catch (_: IOException) {
+            throw StorageFull(free())
+        }
+    }
+
+    fun dropIndex(version: Int) = lock.withLock {
+        for (suffix in listOf("json", "sig", "key")) indexes.child("$version.$suffix").deleteFile()
+    }
+
+    /** Whether a part named [sha256] is held, kept or staged. */
+    fun holds(sha256: String): Boolean = lock.withLock { parts.child(sha256).fileExists() || staging.child(sha256).fileExists() }
+
+    /** A held part's length, kept or staged, from the file system alone (lazy-release); null when not held. */
+    fun size(sha256: String): Long? = lock.withLock {
+        val file = parts.child(sha256).takeIf { it.fileExists() } ?: staging.child(sha256).takeIf { it.fileExists() } ?: return@withLock null
+        file.fileSize()
+    }
+
+    /** A held part's bytes, kept or staged, read to at most [most] bytes plus one; null when not held. */
+    fun part(sha256: String, most: Long): ByteArray? = lock.withLock {
+        val file = parts.child(sha256).takeIf { it.fileExists() } ?: staging.child(sha256).takeIf { it.fileExists() } ?: return@withLock null
+        try {
+            file.readFileBytes().let { if (it.size > most + 1) it.copyOf((most + 1).toInt()) else it }
+        } catch (_: IOException) {
+            null
+        }
+    }
+
+    /** Stages a whole, checked part under its name. */
+    fun stage(sha256: String, bytes: ByteArray) = lock.withLock {
+        staging.makeDirectories()
+        try {
+            replace(staging.child(sha256), bytes)
+        } catch (_: IOException) {
+            throw StorageFull(free())
+        }
+    }
+
+    /** Gives every staged part in [hashes] its kept name (`parts/`). */
+    fun commit(hashes: Set<String>) = lock.withLock {
+        parts.makeDirectories()
+        for (sha in hashes) {
+            val staged = staging.child(sha)
+            if (staged.fileExists() && !staged.renameFileTo(parts.child(sha))) throw StorageFull(free())
+        }
+    }
+
+    /** Removes a part that failed its check when read back, kept or staged. */
+    fun discardPart(sha256: String) = lock.withLock {
+        parts.child(sha256).deleteFile()
+        staging.child(sha256).deleteFile()
+    }
+
+    /** Drops every staged part not in [keep]: a release no longer named. */
+    fun dropStagedExcept(keep: Set<String>) = lock.withLock {
+        for (name in staging.listFileNames()) if (name !in keep) staging.child(name).deleteFile()
+    }
+
+    /**
+     * Deletes every kept part not in [keepParts], every index not of [keepIndexes], every staged part not
+     * in [keepStaged] and, when [keepChecks] is given, every check remembered for another index's hash.
+     */
+    fun collect(keepParts: Set<String>, keepIndexes: Set<Int>, keepStaged: Set<String>, keepChecks: Set<String>? = null) = lock.withLock {
+        for (name in parts.listFileNames()) if (name !in keepParts) parts.child(name).deleteFile()
+        for (name in indexes.listFileNames()) {
+            val version = name.substringBefore('.').toIntOrNull()
+            if (version == null || version !in keepIndexes) indexes.child(name).deleteFile()
+        }
+        for (name in staging.listFileNames()) if (name !in keepStaged) staging.child(name).deleteFile()
+        if (keepChecks != null) {
+            val checks = readChecks()
+            try {
+                if (checks.keys.any { it !in keepChecks }) writeChecks(checks.filterKeys { it in keepChecks })
+            } catch (_: IOException) {
+                // Left for the next collection.
+            }
+        }
+    }
+
+    private val checksFile get() = directory.child("checked.json")
+    private val checksSerializer = MapSerializer(String.serializer(), String.serializer())
+
+    /**
+     * What the whole check said of the release whose signed index hashes to [digest] (lazy-release):
+     * true when it passed, false when it refused it, null when it has not run to an end.
+     */
+    fun checked(digest: String): Boolean? = lock.withLock {
+        when (readChecks()[digest]) {
+            PASSED -> true
+            REFUSED -> false
+            else -> null
+        }
+    }
+
+    /** Remembers the whole check's answer for the release whose signed index hashes to [digest], in one rename; a write that fails leaves it to run again. */
+    fun keepChecked(digest: String, passed: Boolean) = lock.withLock {
+        try {
+            directory.makeDirectories()
+            writeChecks(readChecks() + (digest to if (passed) PASSED else REFUSED))
+        } catch (_: IOException) {
+            // The volume is full: the check runs again at the next start.
+        }
+    }
+
+    private fun readChecks(): Map<String, String> = try {
+        checksFile.takeIf { it.fileExists() }?.let { json.decodeFromString(checksSerializer, it.readFileText()) }.orEmpty()
+    } catch (_: SerializationException) {
+        emptyMap()
+    } catch (_: IllegalArgumentException) {
+        emptyMap()
+    } catch (_: IOException) {
+        emptyMap()
+    }
+
+    private fun writeChecks(checks: Map<String, String>) = replace(checksFile, json.encodeToString(checksSerializer, checks).encodeToByteArray())
+
+    /** The bytes the volume has for the store, or null when the platform cannot say. */
+    fun freeBytes(): Long? = free()
 
     private val learnedKeys get() = directory.child("learned-keys.json")
 
@@ -80,30 +258,61 @@ class BundleStore(private val directory: PlatformFile) {
     /** Replaces the learned signing keys in one rename, so a reader sees the old document or the new one. */
     internal fun keepLearnedKeys(document: String) = lock.withLock {
         directory.makeDirectories()
-        val incoming = directory.child("learned-keys.incoming")
-        incoming.writeFileText(document)
-        if (!incoming.renameFileTo(learnedKeys)) {
-            learnedKeys.deleteFile()
-            incoming.renameFileTo(learnedKeys)
+        replace(learnedKeys, document.encodeToByteArray())
+    }
+
+    private val availabilityFile get() = directory.child("availability.json")
+
+    /** The kept availability answer as it was written, or null when none is kept or it cannot be read. */
+    internal fun availability(): String? = lock.withLock {
+        try {
+            availabilityFile.takeIf { it.fileExists() }?.readFileText()
+        } catch (_: IOException) {
+            null
         }
     }
 
-    private fun readRef(slot: Slot): BundleRef? {
-        if (!slot.exists()) return null
-        val lines = slot.ref.readFileLines()
-        val version = lines.getOrNull(1)?.toIntOrNull() ?: return null
-        val profile = lines.getOrNull(0)?.takeIf { it.isNotBlank() } ?: return null
-        return BundleRef(profile, version)
+    /** Replaces the kept availability answer in one rename; null removes it. */
+    internal fun keepAvailability(document: String?) = lock.withLock {
+        if (document == null) {
+            availabilityFile.deleteFile()
+        } else {
+            directory.makeDirectories()
+            replace(availabilityFile, document.encodeToByteArray())
+        }
     }
 
-    private fun read(slot: Slot): SignedBundle? {
-        val ref = readRef(slot) ?: return null
-        val signature = try {
-            Base64Standard.decode(slot.signature.readFileText().trim())
-        } catch (_: IllegalArgumentException) {
-            return null
+    /** [bytes] written beside [file] and renamed into it. */
+    private fun replace(file: PlatformFile, bytes: ByteArray) {
+        val incoming = incomingFor(file)
+        incoming.writeFileBytes(bytes)
+        if (!incoming.renameFileTo(file)) {
+            file.deleteFile()
+            if (!incoming.renameFileTo(file)) {
+                incoming.deleteFile()
+                throw IOException("cannot replace a stored file")
+            }
         }
-        val keyId = slot.ref.readFileLines().getOrNull(2)?.takeIf(BundleTrust::isKeyId) ?: BaseProfile.Signing.KEY_ID
-        return SignedBundle(ref, slot.bytes.readFileBytes(), signature, keyId)
+    }
+
+    /** Where [file] is written before it takes its name: one folder of the store, so the rename stays on one volume. */
+    private fun incomingFor(file: PlatformFile): PlatformFile =
+        directory.child(".incoming").also { it.makeDirectories() }.child(file.toString().substringAfterLast("/") + ".partial")
+
+    /** What a format-1 store kept: removed, so a device on format 2 starts from its baseline. */
+    private fun dropFormatOne() {
+        for (slot in listOf("active", "previous", "incoming")) {
+            for (suffix in listOf("bundle", "sig", "ref")) {
+                val file = directory.child("$slot.$suffix")
+                if (file.fileExists()) file.deleteFile()
+            }
+        }
+        directory.child("learned-keys.incoming").let { if (it.fileExists()) it.deleteFile() }
     }
 }
+
+private const val PASSED = "passed"
+private const val REFUSED = "refused"
+
+/** A kept signed index: its exact [bytes], [signature] and the [keyId] that made it. */
+class StoredIndex(val bytes: ByteArray, val signature: ByteArray, val keyId: String)

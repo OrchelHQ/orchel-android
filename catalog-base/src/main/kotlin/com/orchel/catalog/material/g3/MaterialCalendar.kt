@@ -1,5 +1,6 @@
 package com.orchel.catalog.material.g3
 
+import com.orchel.catalog.icons.iconRole
 import androidx.a2ui.compose.runtime.A2uiComponentProperties
 import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.a2ui.compose.ui.A2uiComponent
@@ -49,6 +50,7 @@ internal object MaterialCalendar : A2uiComponent {
             modifier = modifier.semantics { isTraversalGroup = true },
             available = data.available,
             marked = data.marked,
+            weekdayTypeSource = "platform.material.bodySmall",
         )
     }
 }
@@ -56,7 +58,7 @@ internal object MaterialCalendar : A2uiComponent {
 @Composable
 internal fun MaterialMonthButton(next: Boolean, enabled: Boolean, onClick: () -> Unit) =
     CatalogIconButton(
-        icon = if (next) "chevronRight" else "chevronLeft",
+        icon = iconRole(if (next) "chevronRight" else "chevronLeft"),
         description = if (next) G3Strings.NEXT_MONTH else G3Strings.PREVIOUS_MONTH,
         onClick = onClick,
         enabled = enabled,

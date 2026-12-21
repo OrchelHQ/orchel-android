@@ -50,11 +50,19 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import com.orchel.catalog.LocalOrchelTextAlign
 import com.orchel.catalog.g1.ColumnLayout
+import com.orchel.catalog.g1.Defaults
+import com.orchel.catalog.g1.LIST_EAGER_MOST
+import com.orchel.catalog.g1.LazyColumnLayout
+import com.orchel.catalog.g1.LazyRowLayout
 import com.orchel.catalog.g1.ListContract
 import com.orchel.catalog.g1.RowLayout
 import com.orchel.catalog.g1.columnTextAlign
 import com.orchel.catalog.g1.horizontalArrangement
 import com.orchel.catalog.g1.verticalArrangement
+import com.orchel.catalog.style.StackAxis
+import com.orchel.catalog.style.StyleProperties
+import com.orchel.catalog.style.StyledStack
+import com.orchel.catalog.style.styleObject
 
 /**
  * Both packs' `Row` (parts `container`, `children`): a foundation Row, children spaced by the
@@ -67,17 +75,22 @@ import com.orchel.catalog.g1.verticalArrangement
  */
 internal object PackRow : A2uiBasicCatalogV1.Row {
     override val properties: List<A2uiProperty<*>>
-        get() = RowAlign.properties(StackSpacing.properties(super.properties)) + ToneProperty + StackPaddingProperty
+        get() = StyleProperties.optionalChildren(RowAlign.properties(StackSpacing.properties(super.properties))) + ToneProperty + StackPaddingProperty
 
     @Composable
     override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
-        val children = properties.bindChildReferences(A2uiBasicCatalogV1.Row.ChildrenProperty) ?: return
-        val justify = properties.get(A2uiBasicCatalogV1.Row.JustifyProperty) ?: A2uiBasicCatalogV1.Row.Justify.Default
+        // sdk-style: a styled Row is auto layout's box and nothing of the pack's (no spacing, padding, tone, wrap or stretch).
+        properties.styleObject()?.let { style ->
+            val children = properties.bindChildReferences(StyleProperties.Children).orEmpty()
+            return StyledStack(children, style, StackAxis.ROW, modifier.a2uiAccessibility(properties.bind(A2uiBasicCatalogV1.Row.AccessibilityProperty), clickable = false))
+        }
+        val children = properties.bindChildReferences(StyleProperties.Children) ?: return
+        val justify = properties.get(A2uiBasicCatalogV1.Row.JustifyProperty) ?: Defaults.rowJustify
         val written = properties.get(RowAlign.Property)
         val align = RowAlign.of(written)
         val accessibility = properties.bind(A2uiBasicCatalogV1.Row.AccessibilityProperty)
-        val look = ContainerLook.of(properties)
-        CompositionLocalProvider(StackSpacing.Local provides StackStep.of(properties.get(StackSpacing.Property)), RowAlign.Baseline provides (written == RowAlign.BASELINE)) {
+        val look = ContainerLook.of(properties, Defaults.rowPadding)
+        CompositionLocalProvider(StackSpacing.Local provides (StackStep.of(properties.get(StackSpacing.Property)) ?: Defaults.rowSpacing), RowAlign.Baseline provides (written == RowAlign.BASELINE)) {
             val row = modifier.then(look.modifier("Row"))
             look.Content { TypedContent(children, justify, align, accessibility, row) }
         }
@@ -106,16 +119,21 @@ internal object PackRow : A2uiBasicCatalogV1.Row {
  * (catalog-range) are the shared [ContainerLook].
  */
 internal object PackColumn : A2uiBasicCatalogV1.Column {
-    override val properties: List<A2uiProperty<*>> get() = StackSpacing.properties(super.properties) + ToneProperty + StackPaddingProperty
+    override val properties: List<A2uiProperty<*>> get() = StyleProperties.optionalChildren(StackSpacing.properties(super.properties)) + ToneProperty + StackPaddingProperty
 
     @Composable
     override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
-        val children = properties.bindChildReferences(A2uiBasicCatalogV1.Column.ChildrenProperty) ?: return
-        val justify = properties.get(A2uiBasicCatalogV1.Column.JustifyProperty) ?: A2uiBasicCatalogV1.Column.Justify.Default
-        val align = properties.get(A2uiBasicCatalogV1.Column.AlignProperty) ?: A2uiBasicCatalogV1.Column.Align.Default
+        // sdk-style: a styled Column is auto layout's box and nothing of the pack's.
+        properties.styleObject()?.let { style ->
+            val children = properties.bindChildReferences(StyleProperties.Children).orEmpty()
+            return StyledStack(children, style, StackAxis.COLUMN, modifier.a2uiAccessibility(properties.bind(A2uiBasicCatalogV1.Column.AccessibilityProperty), clickable = false))
+        }
+        val children = properties.bindChildReferences(StyleProperties.Children) ?: return
+        val justify = properties.get(A2uiBasicCatalogV1.Column.JustifyProperty) ?: Defaults.columnJustify
+        val align = properties.get(A2uiBasicCatalogV1.Column.AlignProperty) ?: Defaults.columnAlign
         val accessibility = properties.bind(A2uiBasicCatalogV1.Column.AccessibilityProperty)
-        val look = ContainerLook.of(properties)
-        CompositionLocalProvider(StackSpacing.Local provides StackStep.of(properties.get(StackSpacing.Property))) {
+        val look = ContainerLook.of(properties, Defaults.columnPadding)
+        CompositionLocalProvider(StackSpacing.Local provides (StackStep.of(properties.get(StackSpacing.Property)) ?: Defaults.columnSpacing)) {
             val column = modifier.then(look.modifier("Column"))
             look.Content { TypedContent(children, justify, align, accessibility, column) }
         }
@@ -137,9 +155,11 @@ internal object PackColumn : A2uiBasicCatalogV1.Column {
 }
 
 /**
- * Both packs' `List` (parts `container`, `items`): every item laid out eagerly in a column (or a
- * scrolling row), never lazily, so the whole surface scrolls at twice the font scale. The hydration
- * record budget bounds the item count. The `empty` part is the contract's ([ListContract]).
+ * Both packs' `List` (parts `container`, `items`): the items in a column (or a scrolling row), laid
+ * out in the surface's own scroll, so the whole surface scrolls at twice the font scale. Up to
+ * [LIST_EAGER_MOST] items every one is composed; past it only the rows in view (lazy-list,
+ * [LazyColumnLayout] and [LazyRowLayout]), drawn as the whole list would draw them. The `empty` part
+ * is the contract's ([ListContract]).
  *
  * A vertical list bleeds as its rows do (rows touch at `none` and are divided). A horizontal list
  * bleeds through the gutter and scrolls under the screen's edge, its first item on the gutter
@@ -168,6 +188,8 @@ internal abstract class PackListDrawer : ListContract() {
         fun listed(outer: Modifier) = outer.a2uiAccessibility(accessibility, clickable = false)
             .semantics { collectionInfo = if (horizontal) CollectionInfo(1, children.size) else CollectionInfo(children.size, 1) }
         val scope = this
+        // lazy-list: past LIST_EAGER_MOST items only the rows in view are composed.
+        val lazy = children.size > LIST_EAGER_MOST
         if (horizontal) {
             val rowAlign = when (align) {
                 A2uiBasicCatalogV1.List.Align.Center -> A2uiBasicCatalogV1.Row.Align.Center
@@ -177,7 +199,9 @@ internal abstract class PackListDrawer : ListContract() {
             }
             Refreshing(look, modifier) { refreshed ->
                 Bleed { bleed, gutter ->
-                    RowLayout(scope, children, Arrangement.spacedBy(gap), rowAlign, stretchJustify = false, listed(refreshed.then(bleed)).horizontalScroll(rememberScrollState()).bleedPadding(gutter))
+                    val scrolled = listed(refreshed.then(bleed)).horizontalScroll(rememberScrollState()).bleedPadding(gutter)
+                    if (lazy) LazyRowLayout(scope, children, gap, rowAlign, scrolled)
+                    else RowLayout(scope, children, Arrangement.spacedBy(gap), rowAlign, stretchJustify = false, scrolled, stretchFlexibleOnly = Defaults.listStretchFlexibleOnly)
                 }
             }
         } else {
@@ -189,7 +213,10 @@ internal abstract class PackListDrawer : ListContract() {
             }
             val variant = look.variant
             if (!variant.segmented) {
-                Refreshing(look, modifier) { refreshed -> ColumnLayout(scope, children, Arrangement.spacedBy(gap), columnAlign, stretchJustify = false, listed(refreshed)) }
+                Refreshing(look, modifier) { refreshed ->
+                    if (lazy) LazyColumnLayout(scope, children, gap, columnAlign, listed(refreshed))
+                    else ColumnLayout(scope, children, Arrangement.spacedBy(gap), columnAlign, stretchJustify = false, listed(refreshed), stretchFlexibleOnly = Defaults.listStretchFlexibleOnly, edges = false)
+                }
                 return
             }
             val recipe = recipe("List", variant.wire)
@@ -203,7 +230,10 @@ internal abstract class PackListDrawer : ListContract() {
             val outline = if (edge.hasBorder) Modifier.clip(shape).border(edge.borderWidth, edge.border, shape) else Modifier.clip(shape)
             NoGutter {
                 Refreshing(look, modifier) { refreshed ->
-                    ColumnLayout(scope, children, Arrangement.Top, columnAlign, stretchJustify = false, listed(refreshed).padding(horizontal = inset).then(outline), segments = variant)
+                    // The rows apart by the variant's `items` gap (0 in the shipped packs: the rows touch).
+                    val grouped = listed(refreshed).padding(horizontal = inset).then(outline)
+                    if (lazy) LazyColumnLayout(scope, children, recipe.part("items").gap, columnAlign, grouped, segments = variant)
+                    else ColumnLayout(scope, children, Arrangement.spacedBy(recipe.part("items").gap), columnAlign, stretchJustify = false, grouped, segments = variant, stretchFlexibleOnly = Defaults.listStretchFlexibleOnly, edges = false)
                 }
             }
         }

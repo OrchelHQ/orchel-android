@@ -1,5 +1,10 @@
 package com.orchel.catalog.orchel.g3
 
+import com.orchel.catalog.overlay.overlayPanel
+import com.orchel.catalog.surfaceLook
+import com.orchel.catalog.reportLooks
+import com.orchel.catalog.overlay.OpensWhenDrawnOpen
+import com.orchel.catalog.icons.iconRole
 import androidx.a2ui.compose.runtime.A2uiComponentProperties
 import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.a2ui.compose.ui.A2uiComponent
@@ -53,8 +58,9 @@ internal object OrchelMenu : A2uiComponent {
     @Composable
     override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
         val triggerId = properties.get(G3Properties.trigger) ?: return
-        val entries = properties.get(G3Properties.menuItems).orEmpty()
+        val entries = com.orchel.catalog.g3.shownItems(properties.get(G3Properties.menuItems).orEmpty())
         var open by rememberSaveable { mutableStateOf(false) }
+        OpensWhenDrawnOpen { open = true }
         val trigger = rememberOverlayTrigger()
         val contract = menuContract(properties, entries)
         val rows = menuRows(contract, entries) { open = false }
@@ -74,6 +80,8 @@ internal object OrchelMenu : A2uiComponent {
                     .width(IntrinsicSize.Max)
                     .widthIn(min = container.minWidth, max = container.width)
                     .partPanel(container)
+                    .overlayPanel()
+                    .reportLooks { listOf(container.surfaceLook("container", inset = true)) }
                     .padding(vertical = container.paddingY)
                     .semantics { collectionInfo = CollectionInfo(rowCount = rows.size, columnCount = 1) },
             ) {
@@ -87,6 +95,7 @@ internal object OrchelMenu : A2uiComponent {
                         details = row.details,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .targetLooks(item, "items", glyph = row.icon)
                             .alpha(if (row.enabled) 1f else item.opacity ?: 1f)
                             .semantics {
                                 collectionItemInfo = CollectionItemInfo(index, 1, 0, 1)
@@ -97,7 +106,7 @@ internal object OrchelMenu : A2uiComponent {
                             row.icon?.let { OrchelIcon(it, item) }
                             OrchelText(row.label, item, Modifier.weight(1f))
                             // A check place only when the item has `selected`; the mark shows while it is on.
-                            if (row.selected != null) OrchelIcon("check", item, Modifier.alpha(if (row.selected) 1f else 0f))
+                            if (row.selected != null) OrchelIcon(iconRole("check"), item, Modifier.alpha(if (row.selected) 1f else 0f))
                         }
                     }
                 }

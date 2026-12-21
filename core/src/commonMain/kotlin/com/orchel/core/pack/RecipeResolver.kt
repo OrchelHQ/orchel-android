@@ -49,6 +49,9 @@ class ResolvedRecipe internal constructor(
     /** Whether the recipe holds the part [name] itself, such as the detail `labelSmBold` (type-step-styles). */
     fun holds(name: String): Boolean = name in parts
 
+    /** The properties the recipe writes on [name] itself, without its parent part's (renderer-parity's honoured-pairs check). */
+    fun own(name: String): Set<String> = parts[name]?.keys.orEmpty()
+
     /**
      * [name] read on several axes (core-components): the part, then each of `<name><detail>` in turn,
      * later wins, so `part("container", "Small", "BrandFilled")` is `container` ⊕ `containerSmall` ⊕

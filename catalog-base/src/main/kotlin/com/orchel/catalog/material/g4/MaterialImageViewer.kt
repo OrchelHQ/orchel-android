@@ -1,5 +1,6 @@
 package com.orchel.catalog.material.g4
 
+import com.orchel.catalog.icons.orBlank
 import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -26,7 +27,8 @@ import androidx.compose.ui.semantics.semantics
 import com.orchel.catalog.g4.G4Strings
 import com.orchel.catalog.g4.ImageViewerComponent
 import com.orchel.catalog.g4.ImageViewerModel
-import com.orchel.catalog.icons.OrchelIcons
+import com.orchel.catalog.icons.catalogIcon
+import com.orchel.catalog.icons.iconRole
 import com.orchel.catalog.media.MediaImage
 import com.orchel.catalog.g4.zoomable
 import com.orchel.catalog.recipe
@@ -77,7 +79,7 @@ internal object MaterialImageViewer : ImageViewerComponent() {
             if (status != MediaImage.Status.LOADED) {
                 val unavailable = status == MediaImage.Status.FAILED || status == MediaImage.Status.REFUSED
                 Column(Modifier.fillMaxSize().background(placeholder.background), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                    Icon(OrchelIcons.get(if (unavailable) "brokenImage" else "image")!!, contentDescription = null, Modifier.size(placeholder.iconSize), tint = placeholder.content)
+                    Icon(catalogIcon(iconRole(if (unavailable) "brokenImage" else "image")).orBlank(), contentDescription = null, Modifier.size(placeholder.iconSize), tint = placeholder.content)
                     if (unavailable) Text(G4Strings.IMAGE_UNAVAILABLE, style = placeholder.type, color = placeholder.content)
                 }
             }

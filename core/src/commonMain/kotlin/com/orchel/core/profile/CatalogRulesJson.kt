@@ -117,7 +117,7 @@ object CatalogRulesJson {
 
     private fun rule(at: String, doc: JsonObject): R = when (val kind = doc.string("kind")) {
         "enum" -> R.Enum(doc.array("values").map { it.text("$at.values") }.toSet().also { require(it.isNotEmpty()) { "$at has no values" } })
-        "bindableText" -> R.BindableText(doc.getValue("maxLength").int("$at.maxLength"), doc.optFlag("allowCall"))
+        "bindableText" -> R.BindableText(doc.getValue("maxLength").int("$at.maxLength"), doc.optFlag("allowCall"), minLength = doc["minLength"]?.int("$at.minLength") ?: 0)
         "literalString" -> R.LiteralString(
             minLength = doc["minLength"]?.int("$at.minLength") ?: 0,
             maxLength = doc.getValue("maxLength").int("$at.maxLength"),

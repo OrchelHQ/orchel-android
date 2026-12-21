@@ -2,6 +2,7 @@ package com.orchel.catalog.testing
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
 import android.os.Build
 import androidx.compose.foundation.background
@@ -12,6 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -22,6 +24,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.compose.ui.test.junit4.accessibility.enableAccessibilityChecks
@@ -124,6 +127,11 @@ class ContractCase(val example: ContractExample, val pack: CatalogPack, val dark
  * names the component, the part and the rule, and never a value. Baselines are approved by a person:
  * a run with none records it under the app's `evidence/baselines/<api>-<density>/` and fails with
  * `needs approval`; copying the file to `androidTest/assets/baselines/<api>-<density>/` approves it.
+ *
+ * On the JVM (native-components: the generated tests run under Robolectric in the app's `:catalog`
+ * module, `src/test`), the same checks run on Robolectric's native graphics: the screen is the
+ * composition's own drawing, evidence goes to the module's `build/evidence/`, an approved baseline is
+ * a test resource (`src/test/resources/baselines/<api>-<density>/`), and the log is Robolectric's.
  */
 class ContractCheck(private val rule: ComposeContentTestRule, private val contract: ComponentContract, private val case: ContractCase) {
     private val component = contract.component
@@ -152,7 +160,7 @@ class ContractCheck(private val rule: ComposeContentTestRule, private val contra
             onAction = { _, _, _ -> raised.incrementAndGet() },
             onLocalAction = { surfaceId, call -> echoSet(surfaceId, call) },
             pack = case.pack,
-        )
+        ).also { it.icons(TestIcons.fixture) }
     }
 
     private val density get() = rule.density.density
@@ -177,14 +185,14 @@ class ContractCheck(private val rule: ComposeContentTestRule, private val contra
     fun screenshot() {
         show()
         val root = root().fetchSemanticsNode()
-        val shot = crop(Evidence.capture(), root)
+        val shot = crop(capture(), root)
         val folder = "${Build.VERSION.SDK_INT}-${(density * 160).roundToInt()}dpi"
         val name = "$component-$case"
-        val assets = InstrumentationRegistry.getInstrumentation().context.assets
-        val approved = runCatching { assets.open("baselines/$folder/$name.png").use(BitmapFactory::decodeStream) }.getOrNull()
+        val approved = runCatching { baseline("baselines/$folder/$name.png")?.use(BitmapFactory::decodeStream) }.getOrNull()
         if (approved == null) {
             save(shot, "baselines/$folder/$name.png")
-            fail("$component: screenshot: needs approval: recorded evidence/baselines/$folder/$name.png")
+            val approve = if (Evidence.onJvm) "src/test/resources" else "androidTest/assets"
+            fail("$component: screenshot: needs approval: recorded ${Evidence.dir.path}/baselines/$folder/$name.png; copy it to $approve/baselines/$folder/ to approve it")
             return
         }
         val difference = difference(approved, shot)
@@ -237,6 +245,8 @@ class ContractCheck(private val rule: ComposeContentTestRule, private val contra
         CompositionLocalProvider(
             LocalDensity provides Density(current.density, current.fontScale * case.fontScale),
             LocalLayoutDirection provides if (case.rtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
+            // sdk-icons-from-data: the fixture release's icons, as a surface's release provides them.
+            com.orchel.catalog.icons.LocalIconBook provides TestIcons.fixture?.let(com.orchel.catalog.icons.IconBook::of),
         ) {
             case.pack.Theme(darkTheme = case.dark) {
                 // Clear of the status bar, whose clock and icons would otherwise be measured and compared.
@@ -302,7 +312,7 @@ class ContractCheck(private val rule: ComposeContentTestRule, private val contra
 
     /** Non-text contrast of each part the contract names, and text contrast, on rendered pixels. */
     fun verifyContrast() {
-        val measure = ScreenMeasure(Evidence.capture())
+        val measure = ScreenMeasure(capture())
         val rows = buildList {
             if (contract.imported) {
                 if (contract.nonTextContrast.isNotEmpty()) add(measure.control(rootNode(), component, density))
@@ -353,12 +363,38 @@ class ContractCheck(private val rule: ComposeContentTestRule, private val contra
 
     /** The example's data values, each a canary, in neither the log nor the diagnostics. */
     fun verifyNoValueInLogs() {
-        val log = ProcessBuilder("logcat", "-d").redirectErrorStream(true).start().inputStream.bufferedReader().use { it.readText() }
+        val log = if (Evidence.onJvm) {
+            org.robolectric.shadows.ShadowLog.getLogs().joinToString("\n") { "${it.tag} ${it.msg} ${it.throwable ?: ""}" }
+        } else {
+            ProcessBuilder("logcat", "-d").redirectErrorStream(true).start().inputStream.bufferedReader().use { it.readText() }
+        }
         val leaks = leaves(case.example.data).count { value -> value in log || events.any { value in it } }
         assertEquals("$component: privacy: an example's value reached the log", 0, leaks)
     }
 
     private fun root(): SemanticsNodeInteraction = rule.onNodeWithTag(componentTag(component))
+
+    /**
+     * The screen as drawn: the device's capture, or on the JVM the composition's own drawing placed
+     * where it sits on the screen, so every node's `positionOnScreen` reads the same on both.
+     */
+    private fun capture(): Bitmap {
+        if (!Evidence.onJvm) return Evidence.capture()
+        rule.waitForIdle()
+        val root = rule.onRoot()
+        val at = root.fetchSemanticsNode().positionOnScreen
+        val image = root.captureToImage().asAndroidBitmap()
+        val x = at.x.roundToInt().coerceAtLeast(0)
+        val y = at.y.roundToInt().coerceAtLeast(0)
+        return Bitmap.createBitmap(x + image.width, y + image.height, Bitmap.Config.ARGB_8888).also {
+            Canvas(it).drawBitmap(image, x.toFloat(), y.toFloat(), null)
+        }
+    }
+
+    /** An approved baseline: an instrumented test's asset, or on the JVM a test resource. */
+    private fun baseline(path: String): java.io.InputStream? =
+        if (Evidence.onJvm) ContractCheck::class.java.classLoader?.getResourceAsStream(path)
+        else InstrumentationRegistry.getInstrumentation().context.assets.open(path)
 
     private fun rootNode(): SemanticsNode = runCatching { root().fetchSemanticsNode() }.getOrElse {
         fail("$component: semantics: no element carries the contract; the drawer must apply the modifier it is given")

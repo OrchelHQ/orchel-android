@@ -221,10 +221,15 @@ class ScopeState private constructor(val schema: ScopeSchema, val root: JsonObje
     }
 }
 
+/** catalog-reach: a number or integer leaf that may hold null (`state-scope.schema.json`). */
+internal const val NULLABLE = "x-orchel-nullable"
+
 /** Whether [value] is a valid leaf for [node]: its declared type and bounds. Shared by writes and the saved-state check. */
 internal fun leafValid(node: JsonObject, value: JsonElement): Boolean {
     val primitive = value as? JsonPrimitive ?: return false
-    if (primitive is JsonNull) return false
+    // catalog-reach: a number or integer leaf marked `x-orchel-nullable` may hold null, a value
+    // still to come (a chart's point drawn as a stub, announced with no value).
+    if (primitive is JsonNull) return node.string("type") in setOf("integer", "number") && (node[NULLABLE] as? JsonPrimitive)?.booleanOrNull == true
     fun bound(key: String) = (node[key] as? JsonPrimitive)?.doubleOrNull
     return when (node.string("type")) {
         "string" -> primitive.isString && (bound("maxLength")?.let { codePointCount(primitive.content) <= it } ?: true)

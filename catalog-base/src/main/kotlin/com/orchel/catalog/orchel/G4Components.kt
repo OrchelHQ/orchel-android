@@ -61,7 +61,7 @@ internal val OrchelG4 = PackGroup.of(
         // The Canvas plot, and axis labels for bar, line and area.
         "Chart" to setOf("plot", "axes"),
         // A foundation bar: container, back, title (heading), subtitle, actions.
-        "TopAppBar" to setOf("container", "navigation", "title", "subtitle", "actions"),
+        "TopAppBar" to setOf("container", "navigation", "leading", "title", "subtitle", "actions"),
         // A rounded bar and its controls.
         "Toolbar" to setOf("container", "children"),
         // BasicTextField with icon, placeholder and clear button.

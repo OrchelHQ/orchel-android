@@ -1,5 +1,14 @@
 package com.orchel.catalog.material.g2
 
+import com.orchel.catalog.PartStyle
+import androidx.compose.ui.graphics.Color
+import com.orchel.catalog.g2.ControlColors
+import com.orchel.catalog.g2.controlColors
+
+import com.orchel.catalog.material.MaterialTarget
+import com.orchel.catalog.drawnHere
+import com.orchel.catalog.drawnAt
+import com.orchel.catalog.rememberDrawnBox
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
@@ -32,9 +41,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.takeOrElse
 import com.orchel.catalog.g2.ChipComponent
 import com.orchel.catalog.g2.ChipModel
-import com.orchel.catalog.icons.OrchelIcons
+import com.orchel.catalog.icons.catalogIcon
+import com.orchel.catalog.icons.iconRole
 import com.orchel.catalog.recipe
 
 /**
@@ -52,26 +63,40 @@ internal object MaterialChip : ChipComponent() {
     @Composable
     override fun Draw(model: ChipModel, modifier: Modifier) {
         val onRemove = model.onRemove
-        if (onRemove == null) return Chip(model, modifier, trailing = null)
+        // catalog-reach `dropdown`: the recipe's `chevron` after the label, the chip announced as opening a list.
+        val chevron: (@Composable () -> Unit)? = if (!model.dropdown) null else {
+            { catalogIcon(iconRole("expandMore"))?.let { Icon(it, contentDescription = null, modifier = Modifier.size(recipe("Chip").part("chevron").iconSize.takeOrElse { FilterChipDefaults.IconSize })) } }
+        }
+        val announced = if (model.dropdown) modifier.semantics { role = Role.DropdownList } else modifier
+        if (onRemove == null) return MaterialTarget { target -> Chip(model, announced.then(target), trailing = chevron) }
         // catalog-range `remove`: the close glyph inside the chip, its own target (the recipe's `remove`) over it.
         val spot = remember { TrailingSpot() }
         val remove = recipe("Chip").part("remove")
-        Box(modifier.trailingFrame(spot)) {
-            Chip(model, Modifier, trailing = {
-                OrchelIcons.get("close")?.let { Icon(it, contentDescription = null, modifier = Modifier.size(FilterChipDefaults.IconSize).trailingGlyph(spot)) }
-            })
-            RemoveTarget(spot, remove.minWidth, remove.minHeight, model.removeName, onRemove, ripple(bounded = false, radius = remove.minWidth / 2, color = remove.overlay), remove.shape)
+        // The box's bounds are the chip's target; the chip drawn inside it is its drawn box (renderer-parity).
+        val drawn = rememberDrawnBox()
+        Box(announced.drawnAt(drawn).trailingFrame(spot)) {
+            MaterialTarget { target ->
+                Chip(model, target.drawnHere(drawn), trailing = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        chevron?.invoke()
+                        catalogIcon(iconRole("close"))?.let { Icon(it, contentDescription = null, modifier = Modifier.size(remove.iconSize.takeOrElse { FilterChipDefaults.IconSize }).trailingGlyph(spot)) }
+                    }
+                })
+            }
+            RemoveTarget(spot, remove.minWidth, remove.minHeight, model.removeName, onRemove, ripple(bounded = false, radius = remove.minWidth / 2, color = remove.overlay), remove.shape, model.enabled)
         }
     }
 
     @Composable
     private fun Chip(model: ChipModel, modifier: Modifier, trailing: (@Composable () -> Unit)?) {
         val plain = recipe("Chip")
-        val remove = plain.part("remove")
-        val container = plain.part("container")
-        val iconAssist = plain.part("iconAssist")
-        val labelStyle = plain.part("label")
-        val icon = model.icon?.let { OrchelIcons.get(it) }
+        // catalog-reach fix 1: on a toned surface an unselected chip takes the tone's control colours, with no edge.
+        val toned = if (model.selected != true) controlColors() else null
+        val remove = plain.part("remove").toned(toned)
+        val container = plain.part("container").toned(toned, fill = true)
+        val iconAssist = plain.part("iconAssist").toned(toned)
+        val labelStyle = plain.part("label").toned(toned)
+        val icon = model.icon?.let { catalogIcon(it) }
         val label: @Composable () -> Unit = { Text(model.label) }
         val leading: (@Composable () -> Unit)? = icon?.let { { Icon(it, contentDescription = null, modifier = Modifier.size(FilterChipDefaults.IconSize)) } }
         val selected = model.selected
@@ -80,34 +105,36 @@ internal object MaterialChip : ChipComponent() {
             selected != null && onClick != null -> {
                 val on = recipe("Chip", states = setOf("selected"))
                 val off = recipe("Chip", states = setOf("unselected"))
+                val offContainer = off.part("container").toned(toned, fill = true)
                 FilterChip(
                     selected = selected,
                     onClick = onClick,
+                    enabled = model.enabled,
                     label = label,
                     modifier = Modifier.semantics {
                         role = Role.Button
                         toggleableState = ToggleableState(selected)
                     }.then(modifier),
                     leadingIcon = if (selected) {
-                        { OrchelIcons.get("check")?.let { Icon(it, contentDescription = null, modifier = Modifier.size(FilterChipDefaults.IconSize)) }; Unit }
+                        { catalogIcon(iconRole("check"))?.let { Icon(it, contentDescription = null, modifier = Modifier.size(FilterChipDefaults.IconSize)) }; Unit }
                     } else {
                         leading
                     },
                     trailingIcon = trailing,
                     colors = FilterChipDefaults.filterChipColors(
-                        containerColor = off.part("container").background,
+                        containerColor = offContainer.background,
                         selectedContainerColor = on.part("container").background,
                         selectedLabelColor = on.part("label").content,
                         selectedLeadingIconColor = on.part("icon").content,
-                        labelColor = off.part("label").content,
-                        iconColor = off.part("icon").content,
+                        labelColor = off.part("label").toned(toned).content,
+                        iconColor = off.part("icon").toned(toned).content,
                         // Material colours a filter chip's trailing icon as its leading one (`iconColor`) while unselected.
                         selectedTrailingIconColor = on.part("label").content,
                     ),
                     border = FilterChipDefaults.filterChipBorder(
-                        enabled = true,
+                        enabled = model.enabled,
                         selected = selected,
-                        borderColor = off.part("container").border,
+                        borderColor = offContainer.border,
                         selectedBorderColor = on.part("container").border,
                         borderWidth = off.part("container").borderWidth,
                         selectedBorderWidth = on.part("container").borderWidth,
@@ -116,12 +143,13 @@ internal object MaterialChip : ChipComponent() {
             }
             onClick != null -> AssistChip(
                 onClick = onClick,
+                enabled = model.enabled,
                 label = label,
                 modifier = modifier,
                 leadingIcon = leading,
                 trailingIcon = trailing,
                 colors = AssistChipDefaults.assistChipColors(containerColor = container.background, labelColor = labelStyle.content, leadingIconContentColor = iconAssist.content, trailingIconContentColor = remove.content),
-                border = AssistChipDefaults.assistChipBorder(enabled = true, borderColor = container.border, borderWidth = container.borderWidth),
+                border = AssistChipDefaults.assistChipBorder(enabled = model.enabled, borderColor = container.border, borderWidth = container.borderWidth),
             )
             else -> Surface(
                 modifier = modifier,
@@ -143,3 +171,12 @@ internal object MaterialChip : ChipComponent() {
         }
     }
 }
+
+/** This part in [given] where a toned surface gives them (catalog-reach fix 1): its fill and no edge when [fill], and its content. */
+private fun PartStyle.toned(given: ControlColors?, fill: Boolean = false): PartStyle =
+    if (given == null) this else recoloured(
+        background = if (fill) given.fill else null,
+        content = given.content,
+        border = if (fill) Color.Transparent else null,
+        tone = given.tone,
+    )

@@ -22,6 +22,16 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
+/** What the shell did with an entry whose load was refused `ROUTE_OFF` (screen-availability). */
+enum class RouteOff {
+    /** An `onWhen` route: the entry was popped, and its controller disposed. */
+    POPPED,
+    /** An `offWhen` route: the entry stays, as [RouteStatus.Unavailable]. */
+    UNAVAILABLE,
+    /** The signed flow gives the route no rule: an ordinary refused load. */
+    UNJUDGED,
+}
+
 /**
  * The controller of one entry above the root of the back stack (generic-shell; FR-K-07), whatever
  * its route: it runs in a child of the shell's scope that [dispose] cancels when the entry is popped
@@ -62,6 +72,15 @@ class RouteController internal constructor(
     private val onCommitted: (load: CommittedLoad, replaced: CommittedLoad?) -> Unit = { _, _ -> },
     /** A reload ended without a commit. */
     private val onReloadFailed: () -> Unit = {},
+    /** False for a route that is off when the entry is pushed (screen-availability): it is [RouteStatus.Unavailable] and no load is asked. */
+    available: Boolean = true,
+    /** A load was refused `ROUTE_OFF` (screen-availability): what the shell did with the entry. */
+    private val onRouteOff: () -> RouteOff = { RouteOff.UNJUDGED },
+    /**
+     * The components the route's screen lacks on this build (native-components, D5), or null when it is
+     * drawable: then it is [RouteStatus.UpdateRequired] and no load is asked.
+     */
+    updateRequired: List<String>? = null,
 ) {
     /**
      * A child of the shell's scope, supervised as a view model's own scope is, so one failed load does
@@ -70,7 +89,13 @@ class RouteController internal constructor(
      */
     val scope: CoroutineScope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext[Job]))
 
-    private val _status = MutableStateFlow<RouteStatus>(RouteStatus.Loading)
+    private val _status = MutableStateFlow<RouteStatus>(
+        when {
+            !available -> RouteStatus.Unavailable
+            updateRequired != null -> RouteStatus.UpdateRequired(updateRequired)
+            else -> RouteStatus.Loading
+        },
+    )
     val status: StateFlow<RouteStatus> = _status.asStateFlow()
 
     private val _reloading = MutableStateFlow(false)
@@ -90,7 +115,7 @@ class RouteController internal constructor(
     private var disposed = false
 
     init {
-        load()
+        if (available && updateRequired == null) load()
     }
 
     fun retry() {
@@ -117,6 +142,12 @@ class RouteController internal constructor(
                 LoadOutcome.Superseded -> reloadEnded()
                 is LoadOutcome.TransportFailed -> when {
                     outcome.sessionLost -> onSessionLost()
+                    // The route's screen is off (screen-availability): the shell popped the entry, or it stays as unavailable.
+                    outcome.code == FailureCode.ROUTE_OFF -> when (onRouteOff()) {
+                        RouteOff.POPPED -> Unit
+                        RouteOff.UNAVAILABLE -> unavailable()
+                        RouteOff.UNJUDGED -> refused(RouteStatus.Unsupported(outcome.code.name), outcome.code.name)
+                    }
                     // The trust zone refused the handle, or this build cannot run the surface: retrying fails the same way.
                     outcome.code == FailureCode.HANDLE_INVALID || outcome.code == FailureCode.INCOMPATIBLE ->
                         refused(RouteStatus.Unsupported(outcome.code.name), outcome.code.name)
@@ -137,6 +168,14 @@ class RouteController internal constructor(
             diagnostics.emit(AppEvent.SURFACE_RELOAD_FAILED, code = code)
             reloadEnded()
         }
+    }
+
+    /** The route is off from now on: what was committed leaves the renderer, and nothing loads again. */
+    private fun unavailable() {
+        if (committed != null) sink.clear(surfaceId)
+        committed = null
+        _reloading.value = false
+        _status.value = RouteStatus.Unavailable
     }
 
     private fun reloadEnded() {

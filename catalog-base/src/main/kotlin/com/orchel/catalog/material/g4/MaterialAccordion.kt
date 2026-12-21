@@ -1,5 +1,6 @@
 package com.orchel.catalog.material.g4
 
+import com.orchel.catalog.icons.orBlank
 import androidx.compose.ui.unit.dp
 import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.compose.animation.AnimatedVisibility
@@ -19,9 +20,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import com.orchel.catalog.g4.AccordionComponent
 import com.orchel.catalog.g4.AccordionModel
+import com.orchel.catalog.style.lookOpacity
 import com.orchel.catalog.g4.ChildById
 import com.orchel.catalog.g4.accordionHeader
-import com.orchel.catalog.icons.OrchelIcons
+import com.orchel.catalog.icons.catalogIcon
+import com.orchel.catalog.icons.iconRole
 import com.orchel.catalog.recipe
 
 /**
@@ -47,12 +50,14 @@ internal object MaterialAccordion : AccordionComponent() {
                 val rule = recipe.part("panelsRule")
                 ListItem(
                     headlineContent = { Text(item.title, style = header.type) },
-                    trailingContent = { Icon(OrchelIcons.get(if (open) "expandLess" else "expandMore")!!, contentDescription = null) },
+                    trailingContent = { Icon(catalogIcon(iconRole(if (open) "expandLess" else "expandMore")).orBlank(), contentDescription = null) },
                     modifier = Modifier
                         .heightIn(min = header.minHeight)
                         .padding(horizontal = align)
-                        .accordionHeader(open, toggle)
-                        .clickable(role = Role.Button, onClick = toggle),
+                        .accordionHeader(open, toggle, model.enabled)
+                        .clickable(enabled = model.enabled, role = Role.Button, onClick = toggle)
+                        // census-batch-6 `enabled`: a disabled header at the pack's disabled opacity.
+                        .then(if (model.enabled) Modifier else Modifier.lookOpacity(com.orchel.catalog.LocalOrchelTokens.current.opacity.disabled)),
                     colors = ListItemDefaults.colors(containerColor = header.background),
                 )
                 AnimatedVisibility(open) {

@@ -1,5 +1,6 @@
 package com.orchel.catalog.g3
 
+import com.orchel.catalog.overlay.OpensWhenDrawnOpen
 import android.provider.Settings
 import androidx.a2ui.compose.runtime.A2uiComponentProperties
 import androidx.a2ui.compose.runtime.A2uiComponentScope
@@ -249,6 +250,7 @@ internal fun A2uiComponentScope.rememberOverlayOpening(properties: A2uiComponent
     val contract = OpenableOverlayContract(control)
     var local by rememberSaveable { mutableStateOf(false) }
     val bound = rememberDismissible(properties, alwaysWhenAbsent = false)
+    OpensWhenDrawnOpen { local = true }
     val open = contract.isOpen(bound.shown, local)
     return OverlayOpening(open, control, onShow = { local = true }) {
         local = false
@@ -271,6 +273,17 @@ internal fun A2uiComponentScope.menuItemValues(items: List<A2uiComponentProperti
         selected = if (item.contains(G3Properties.itemSelected)) item.bind(G3Properties.itemSelected) == true else null,
         enabled = !item.contains(G3Properties.itemEnabled) || item.bind(G3Properties.itemEnabled) == true,
     )
+}
+
+/**
+ * The items of a Menu, an ActionSheet or a SplitButton that are drawn (screen-availability): every
+ * one but those whose action navigates to a hidden route ([com.orchel.catalog.LocalHiddenRoutes]).
+ */
+@Composable
+internal fun shownItems(items: List<A2uiComponentProperties>): List<A2uiComponentProperties> {
+    val hidden = com.orchel.catalog.LocalHiddenRoutes.current
+    if (hidden.isEmpty()) return items
+    return items.filterNot { com.orchel.catalog.leadsToHidden(it, hidden) }
 }
 
 /**
@@ -410,14 +423,32 @@ internal enum class MeterLevel { LOW, NORMAL, HIGH }
  * and `high`; shown as a number and spoken with "low" or "high" when it is.
  */
 @Immutable
-internal class MeterReading(val label: String, val value: Double, val min: Double, val max: Double, val level: MeterLevel) {
+internal class MeterReading(
+    val label: String,
+    val value: Double,
+    val min: Double,
+    val max: Double,
+    val level: MeterLevel,
+    /** catalog-reach `format: percent`: shown as the share of the range, a whole percent in the platform's format, and said as a percent. */
+    val percent: Boolean = false,
+) {
     val fraction: Float get() = ((value - min) / (max - min)).toFloat().coerceIn(0f, 1f)
     val outside: Boolean get() = level != MeterLevel.NORMAL
-    val shown: String get() = if (value % 1.0 == 0.0) value.toLong().toString() else "%.1f".format(value)
+
+    /** The share of the range as a whole percent (not held to 0 to 100: a value past the range says so). */
+    private val wholePercent: Long get() = Math.round((value - min) / (max - min) * 100)
+
+    val shown: String get() = when {
+        // The platform's percent format (sign, its place and digits by the locale), whole.
+        percent -> java.text.NumberFormat.getPercentInstance().apply { maximumFractionDigits = 0 }.format(wholePercent / 100.0)
+        value % 1.0 == 0.0 -> value.toLong().toString()
+        else -> "%.1f".format(value)
+    }
+    private val said: String get() = if (percent) G3Strings.percent(wholePercent) else shown
     val spoken: String get() = when (level) {
-        MeterLevel.LOW -> "$shown, ${G3Strings.LOW}"
-        MeterLevel.HIGH -> "$shown, ${G3Strings.HIGH}"
-        MeterLevel.NORMAL -> shown
+        MeterLevel.LOW -> "$said, ${G3Strings.LOW}"
+        MeterLevel.HIGH -> "$said, ${G3Strings.HIGH}"
+        MeterLevel.NORMAL -> said
     }
 
     companion object {
@@ -428,9 +459,10 @@ internal class MeterReading(val label: String, val value: Double, val min: Doubl
             max = properties.get(G3Properties.max)?.toDouble(),
             low = properties.get(G3Properties.low)?.toDouble(),
             high = properties.get(G3Properties.high)?.toDouble(),
+            percent = properties.get(G3Properties.meterFormat) == "percent",
         )
 
-        fun of(label: String, value: Double, min: Double?, max: Double?, low: Double?, high: Double?): MeterReading {
+        fun of(label: String, value: Double, min: Double?, max: Double?, low: Double?, high: Double?, percent: Boolean = false): MeterReading {
             val least = min ?: 0.0
             val most = (max ?: 1.0).let { if (it > least) it else least + 1.0 }
             val level = when {
@@ -438,7 +470,7 @@ internal class MeterReading(val label: String, val value: Double, val min: Doubl
                 high != null && value > high -> MeterLevel.HIGH
                 else -> MeterLevel.NORMAL
             }
-            return MeterReading(label, value, least, most, level)
+            return MeterReading(label, value, least, most, level, percent)
         }
     }
 }
@@ -485,6 +517,9 @@ internal object G3Strings {
     fun step(index: Int, count: Int, title: String, state: String) = "Step ${index + 1} of $count: $title, $state"
 
     fun percent(fraction: Float) = "${(fraction * 100).toInt()} percent"
+
+    /** A whole percent as said (catalog-reach `format: percent`). */
+    fun percent(whole: Long) = "$whole percent"
 }
 
 /** One step as the catalog gives it (catalog-range adds [description], [caption] and its own [state]). */
@@ -534,3 +569,34 @@ internal class StepsModel(val titles: List<String>, val current: Int, val items:
         }
     }
 }
+
+/**
+ * A circular Meter's size (catalog-reach `size`): its ring ([ring], the recipe's `trackCircular<Size>`),
+ * its value's style ([value], `labelValueCircular<Size>`), and whether its label is inside the ring under
+ * the value ([inside], at `large`, in `labelInside`).
+ */
+internal enum class MeterSize(val wire: String, val ring: String, val value: String) {
+    SMALL("small", "trackCircularSmall", "labelValueCircularSmall"),
+    MEDIUM("medium", "trackCircular", "labelValueCircular"),
+    LARGE("large", "trackCircularLarge", "labelValueCircularLarge"),
+    ;
+
+    val inside: Boolean get() = this == LARGE
+
+    companion object {
+        fun of(properties: A2uiComponentProperties): MeterSize {
+            val wire = properties.get(G3Properties.meterSize) ?: com.orchel.catalog.g1.Defaults.meterSize
+            return entries.firstOrNull { it.wire == wire } ?: MEDIUM
+        }
+    }
+}
+
+/**
+ * A ProgressIndicator's `tone` (catalog-reach) as the recipe's `indicator` detail: `Neutral`, `Success`,
+ * `Warning`, `Error` or `Info` (that family's fill); `brand` and absent read `indicator` alone.
+ */
+internal fun progressToneDetail(properties: A2uiComponentProperties): String =
+    when (val tone = properties.get(G3Properties.progressTone)) {
+        null, "brand" -> ""
+        else -> tone.replaceFirstChar { it.uppercase() }
+    }

@@ -11,7 +11,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.semantics.Role
+import com.orchel.catalog.LocalOrchelTokens
 import com.orchel.catalog.g2.SwitchComponent
 import com.orchel.catalog.g2.SwitchModel
 import com.orchel.catalog.g2.fillMaxWidthOrHug
@@ -34,7 +36,9 @@ internal object MaterialSwitch : SwitchComponent() {
             modifier
                 .fillMaxWidthOrHug()
                 .heightIn(min = track.minHeight)
-                .toggleable(value = model.checked, role = Role.Switch, onValueChange = model.onChange)
+                .toggleable(value = model.checked, enabled = model.enabled, role = Role.Switch, onValueChange = model.onChange)
+                // Disabled (looked-controls `enabled`): the whole row at the pack's disabled opacity.
+                .alpha(if (model.enabled) 1f else LocalOrchelTokens.current.opacity.disabled)
                 .padding(horizontal = track.paddingX),
             horizontalArrangement = Arrangement.spacedBy(track.gap),
             verticalAlignment = Alignment.CenterVertically,

@@ -25,6 +25,8 @@ import androidx.compose.ui.semantics.semantics
 import com.orchel.catalog.g1.g1Tag
 import com.orchel.catalog.g1.verticalDividerHeight
 import com.orchel.catalog.recipe
+import com.orchel.catalog.reportLooks
+import com.orchel.catalog.surfaceLook
 import com.orchel.catalog.unstyled.g1.UnstyledHorizontalSeparator
 import com.orchel.catalog.unstyled.g1.UnstyledVerticalSeparator
 
@@ -36,7 +38,8 @@ import com.orchel.catalog.unstyled.g1.UnstyledVerticalSeparator
  * open, it is the recipe's `minHeight` ([verticalDividerHeight], the rule both drawer sets share:
  * the separator is a canvas, 0 high unless its height is fixed, so a minimum reserved round it drew
  * nothing). With a `label` (core-components) the label sits in the
- * middle of the rule in `lineLabel`'s style, its `gap` either side, on the gutter, and is read.
+ * middle of the rule in `lineLabel`'s style, its `gap` either side, on the gutter, with the line's room above and
+ * below, and is read.
  */
 internal object OrchelDivider : A2uiBasicCatalogV1.Divider {
     override val properties: List<A2uiProperty<*>> get() = DividerInset.properties(super.properties)
@@ -47,7 +50,15 @@ internal object OrchelDivider : A2uiBasicCatalogV1.Divider {
     @Composable
     override fun A2uiComponentScope.TypedContent(axis: A2uiBasicCatalogV1.Divider.Axis, accessibility: A2uiBasicCatalogV1.AccessibilityAttributes?, modifier: Modifier) {
         val recipe = recipe("Divider")
-        val tagged = modifier.testTag(g1Tag("Divider"))
+        val tagged = modifier.testTag(g1Tag("Divider")).reportLooks {
+            val part = when {
+                axis == A2uiBasicCatalogV1.Divider.Axis.Vertical -> "lineVertical"
+                DividerInset.Local.current == DividerInset.None || DividerLabel.Local.current != null -> "line"
+                else -> null
+            }
+            val style = if (part != null) recipe.part(part) else recipe.part("line", DividerInset.Local.current.detail)
+            listOf(style.surfaceLook("line", shadowed = false))
+        }
         val line = tagged.semantics { hideFromAccessibility() }
         val label = DividerLabel.Local.current
         when {
@@ -58,21 +69,23 @@ internal object OrchelDivider : A2uiBasicCatalogV1.Divider {
             label != null -> {
                 val style = recipe.part("line")
                 val text = recipe.part("lineLabel")
-                // A labelled rule sits on the gutter, like the form it divides; the label is read, the rules are not.
-                Row(tagged.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(text.gap), verticalAlignment = Alignment.CenterVertically) {
+                // A labelled rule sits on the gutter, like the form it divides, with the line's room above and below as an
+                // unlabelled rule has (and iOS's); the label is read, the rules are not.
+                Row(tagged.fillMaxWidth().padding(vertical = style.paddingY), horizontalArrangement = Arrangement.spacedBy(text.gap), verticalAlignment = Alignment.CenterVertically) {
                     UnstyledHorizontalSeparator(style.background, Modifier.weight(1f).semantics { hideFromAccessibility() }, thickness = style.height)
                     BasicText(label, style = text.text, maxLines = 1)
                     UnstyledHorizontalSeparator(style.background, Modifier.weight(1f).semantics { hideFromAccessibility() }, thickness = style.height)
                 }
             }
             else -> {
-                val style = recipe.part("line")
+                // `inset` (catalog-range): the rule stops at the page margin, the `line` part's inset detail's `paddingX`;
+                // the detail is the whole rule's part, so a pack's inset rule may differ in colour, weight and room too (renderer-parity).
+                val inset = DividerInset.Local.current
+                val style = if (inset == DividerInset.None) recipe.part("line") else recipe.part("line", inset.detail)
                 // A horizontal divider bleeds (design-foundations): full width between sections, from the rows' text keyline between rows.
                 val bleed = LocalGutter.current
                 val start = dividerStart()
-                // `inset` (catalog-range): the rule stops at the page margin, the `line` part's inset detail's `paddingX`.
-                val inset = DividerInset.Local.current
-                val margin = if (inset == DividerInset.None) 0.dp else recipe.part("line", inset.detail).paddingX // layout: no inset
+                val margin = if (inset == DividerInset.None) 0.dp else style.paddingX // layout: no inset
                 val end = if (inset == DividerInset.Both) margin else 0.dp // layout: an inset at the start only
                 UnstyledHorizontalSeparator(style.background, line.bleed(bleed).padding(vertical = style.paddingY).padding(start = maxOf(start, margin), end = end), thickness = style.height)
             }

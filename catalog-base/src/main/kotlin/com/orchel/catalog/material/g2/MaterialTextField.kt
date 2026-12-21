@@ -34,7 +34,8 @@ import com.orchel.catalog.g2.keyboard
 import com.orchel.catalog.g2.lineLimits
 import com.orchel.catalog.g2.rememberEchoingTextFieldState
 import com.orchel.catalog.g2.textFieldContentType
-import com.orchel.catalog.icons.OrchelIcons
+import com.orchel.catalog.icons.catalogIcon
+import com.orchel.catalog.icons.iconRole
 import com.orchel.catalog.recipe
 import com.orchel.catalog.g2.passwordMask
 import com.orchel.catalog.g2.PasswordStrings
@@ -82,14 +83,14 @@ internal object MaterialTextField : TextFieldComponent() {
             isError = model.contract.invalid,
             label = { Text(model.label) },
             placeholder = model.placeholder?.let { { Text(it) } },
-            leadingIcon = (model.icon ?: "search".takeIf { model.variant == TextFieldVariant.SEARCH })?.let { name ->
-                { OrchelIcons.get(name)?.let { Icon(it, contentDescription = null) } }
+            leadingIcon = (model.icon ?: iconRole("search").takeIf { model.variant == TextFieldVariant.SEARCH })?.let { name ->
+                { catalogIcon(name)?.let { Icon(it, contentDescription = null) } }
             },
             // A password's show and hide toggle (core-components): Material's IconButton, named for what it does.
             trailingIcon = if (model.variant == TextFieldVariant.PASSWORD) {
                 {
                     IconButton(onClick = { revealed = !revealed }) {
-                        OrchelIcons.get(if (revealed) "visibilityOff" else "visibility")?.let { Icon(it, contentDescription = if (revealed) PasswordStrings.HIDE else PasswordStrings.SHOW) }
+                        catalogIcon(iconRole(if (revealed) "visibilityOff" else "visibility"))?.let { Icon(it, contentDescription = if (revealed) PasswordStrings.HIDE else PasswordStrings.SHOW) }
                     }
                 }
             } else {

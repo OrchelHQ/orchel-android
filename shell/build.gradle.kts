@@ -48,6 +48,14 @@ android {
         getByName("androidTest").assets.directories.add("../core/src/commonTest/resources")
     }
 
+    testOptions {
+        unitTests {
+            // Robolectric draws the shell's own screen with the module's real resources (screen-availability: the unavailable state).
+            isIncludeAndroidResources = true
+            all { it.systemProperty("robolectric.graphicsMode", "NATIVE") }
+        }
+    }
+
     kotlin {
         compilerOptions {
             jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
@@ -67,10 +75,19 @@ dependencies {
     api(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
     api(libs.androidx.lifecycle.viewmodel.savedstate)
+    // store-release: Play's immediate in-app update below the environment's minimum app version.
+    implementation(libs.play.app.update)
 
     testImplementation(kotlin("test-junit"))
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
+    // The shell's screen drawn on the JVM (Robolectric), as the renderer's JVM tests draw a surface.
+    testImplementation(project(":catalog-testing"))
+    testImplementation(platform(libs.compose.bom))
+    testImplementation(libs.robolectric)
+    testImplementation(libs.compose.ui.test.junit4)
+    testImplementation(libs.compose.ui.test.manifest)
+    testImplementation(libs.androidx.test.ext.junit)
 
     androidTestImplementation(project(":catalog-testing"))
     // DailyCheckInTest reads the transport's egress ledger, an OkHttp event listener.

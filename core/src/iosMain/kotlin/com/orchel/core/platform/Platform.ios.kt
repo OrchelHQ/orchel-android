@@ -24,6 +24,7 @@ import platform.Security.errSecSuccess
 import platform.Security.kSecRandomDefault
 import platform.posix.F_OK
 import platform.posix.S_IFDIR
+import platform.posix.S_IFREG
 import platform.posix.S_IFMT
 import platform.posix.access
 import platform.posix.fclose
@@ -84,6 +85,11 @@ internal actual fun PlatformFile.deleteFile(): Boolean = remove(path) == 0
 
 internal actual fun PlatformFile.renameFileTo(to: PlatformFile): Boolean = rename(path, to.path) == 0
 
+internal actual fun PlatformFile.fileSize(): Long? = memScoped {
+    val info = alloc<stat>()
+    if (stat(path, info.ptr) != 0 || (info.st_mode.toInt() and S_IFMT) != S_IFREG) null else info.st_size
+}
+
 internal actual fun PlatformFile.readFileBytes(): ByteArray {
     val file = fopen(path, "rb") ?: throw IOException("cannot read $path")
     try {
@@ -110,6 +116,14 @@ internal actual fun PlatformFile.writeFileBytes(bytes: ByteArray) {
     } finally {
         fclose(file)
     }
+}
+
+internal actual fun PlatformFile.listFileNames(): List<String> =
+    platform.Foundation.NSFileManager.defaultManager.contentsOfDirectoryAtPath(path, null)?.map { it as String }.orEmpty()
+
+internal actual fun PlatformFile.freeBytes(): Long? {
+    val attributes = platform.Foundation.NSFileManager.defaultManager.attributesOfFileSystemForPath(path, null) ?: return null
+    return (attributes[platform.Foundation.NSFileSystemFreeSize] as? platform.Foundation.NSNumber)?.longLongValue
 }
 
 /** An IP address as its bytes in network order: 4 for IPv4, 16 for IPv6 (sealed, as `InetAddress` is). */

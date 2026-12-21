@@ -1,5 +1,16 @@
 package com.orchel.catalog.material.g3
 
+import com.orchel.catalog.material.materialTextLook
+import com.orchel.catalog.material.materialPanelLook
+import com.orchel.catalog.ref
+import com.orchel.catalog.with
+import com.orchel.catalog.PartLook
+import com.orchel.catalog.surfaceLook
+import com.orchel.catalog.glyphLook
+import com.orchel.catalog.textLook
+import com.orchel.catalog.reportLooks
+import com.orchel.catalog.icons.iconRole
+import com.orchel.catalog.overlay.overlayPanel
 import com.orchel.catalog.material.g3.menuIconSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Column
@@ -49,18 +60,20 @@ internal object MaterialActionSheet : ActionSheetComponent() {
         val recipe = recipe("ActionSheet", null, setOf("open"))
         val container = recipe.part("container")
         Surface(
-            Modifier.fillMaxWidth().swipeDownToDismiss(model.cancel),
+            Modifier.fillMaxWidth().swipeDownToDismiss(model.cancel).overlayPanel().reportLooks {
+                listOf(materialPanelLook("container", container, BottomSheetDefaults.ExpandedShape, padding = listOf(container.paddingY, container.paddingX, container.paddingY, container.paddingX)))
+            },
             shape = BottomSheetDefaults.ExpandedShape,
             color = container.background,
         ) {
             Column(Modifier.navigationBarsPadding().padding(horizontal = container.paddingX, vertical = container.paddingY)) {
                 if (model.title != null) {
                     val title = recipe.part("title")
-                    Text(model.title, Modifier.fillMaxWidth().padding(horizontal = title.paddingX, vertical = title.paddingY).semantics { heading() }, style = title.text)
+                    Text(model.title, Modifier.fillMaxWidth().reportLooks { listOf(title.textLook("title")) }.padding(horizontal = title.paddingX, vertical = title.paddingY).semantics { heading() }, style = title.text)
                 }
                 if (model.text != null) {
                     val text = recipe.part("text")
-                    Text(model.text, Modifier.fillMaxWidth().padding(horizontal = text.paddingX).padding(bottom = recipe.part("title").paddingY), style = text.text)
+                    Text(model.text, Modifier.fillMaxWidth().reportLooks { listOf(text.textLook("text")) }.padding(horizontal = text.paddingX).padding(bottom = recipe.part("title").paddingY), style = text.text)
                 }
                 Column(Modifier.fillMaxWidth().semantics { collectionInfo = CollectionInfo(rowCount = model.items.size, columnCount = 1) }) {
                     model.items.forEachIndexed { index, row ->
@@ -73,10 +86,10 @@ internal object MaterialActionSheet : ActionSheetComponent() {
                             modifier = Modifier.fillMaxWidth().heightIn(min = style.minHeight).semantics {
                                 collectionItemInfo = CollectionItemInfo(index, 1, 0, 1)
                                 menuRowSemantics(row)
-                            },
+                            }.reportLooks { listOf(style.textLook("items").with(style.glyphLook("items", row.icon))) },
                             leadingIcon = row.icon?.let { icon -> { CatalogIcon(icon, modifier = Modifier.size(menuIconSize(style.iconSize))) } },
                             // A check place only when the item has `selected`; the mark shows while it is on.
-                            trailingIcon = row.selected?.let { on -> { CatalogIcon("check", modifier = Modifier.size(menuIconSize(style.iconSize)).alpha(if (on) 1f else 0f)) } },
+                            trailingIcon = row.selected?.let { on -> { CatalogIcon(iconRole("check"), modifier = Modifier.size(menuIconSize(style.iconSize)).alpha(if (on) 1f else 0f)) } },
                             colors = MenuDefaults.itemColors(
                                 textColor = style.content, leadingIconColor = style.content, trailingIconColor = style.content,
                                 disabledTextColor = dimmed, disabledLeadingIconColor = dimmed, disabledTrailingIconColor = dimmed,
@@ -88,7 +101,7 @@ internal object MaterialActionSheet : ActionSheetComponent() {
                 val cancel = recipe.part("cancel")
                 TextButton(
                     onClick = model.cancel,
-                    modifier = Modifier.fillMaxWidth().padding(top = container.paddingY).heightIn(min = cancel.minHeight),
+                    modifier = Modifier.fillMaxWidth().padding(top = container.paddingY).heightIn(min = cancel.minHeight).reportLooks { listOf(cancel.surfaceLook("cancel", fill = null, shadowed = false).with(cancel.textLook("cancel"))) },
                     shape = cancel.shape,
                     colors = ButtonDefaults.textButtonColors(contentColor = cancel.content),
                 ) { Text(model.cancelLabel, style = cancel.type) }

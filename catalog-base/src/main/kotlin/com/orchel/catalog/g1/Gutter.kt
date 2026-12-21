@@ -82,9 +82,70 @@ fun GutterInset(gutter: Dp = screenGutter(), content: @Composable (Modifier) -> 
 /** [content] where there is no gutter to bleed through: a container's inside. */
 @Composable
 fun NoGutter(content: @Composable () -> Unit) {
-    if (LocalGutter.current == 0.dp && !LocalSurfaceLead.current) content()
-    else CompositionLocalProvider(LocalGutter provides 0.dp, LocalSurfaceLead provides false, content = content)
+    if (LocalGutter.current == 0.dp && !LocalSurfaceLead.current && LocalBodyTop.current == null) content()
+    else CompositionLocalProvider(LocalGutter provides 0.dp, LocalSurfaceLead provides false, LocalBodyTop provides null, content = content)
 }
+
+/**
+ * The top of a surface's body (catalog-reach `bleed: edges`): set where the body's content starts, by the
+ * surface root and by a Scaffold's body when it has no `top`, and read by the top Column there, which
+ * marks each of its direct children ([edgeBleedMark]). [above] is the room above the content to the
+ * surface's top edge (behind the status bar), [safe] the part of it the status bar or a cutout covers.
+ * Null everywhere else, a container's inside included ([NoGutter]).
+ */
+class BodyTop(val above: Dp, val safe: Dp)
+
+/** See [BodyTop]. */
+val LocalBodyTop = compositionLocalOf<BodyTop?> { null }
+
+/**
+ * The status-bar clearance a root Scaffold with no `top` takes inside its body rather than above itself
+ * (catalog-reach), so the body's first child can reach the top edge behind the status bar while its
+ * content starts below it; 0 where the surface clears the status bar above the Scaffold.
+ */
+val LocalScaffoldTopClear = compositionLocalOf { 0.dp }
+
+/**
+ * How far a `bleed: edges` surface reaches (catalog-reach): [sides] past both sides (the gutter it sits
+ * on) and [top] above it to the surface's top edge when it is the body's first child (0 otherwise);
+ * its content stays [sides] in and [safe] down, out of the status bar.
+ */
+class EdgeBleed(val sides: Dp, val top: Dp, val safe: Dp)
+
+/** A direct child's mark from the body's top Column: it may bleed to [bleed]. */
+private class EdgeBleedMark(val bleed: EdgeBleed) : Modifier.Element
+
+/**
+ * The mark the body's top Column puts on the modifier of its direct child, the only place
+ * `bleed: edges` holds; a modifier is handed to that child alone, so nothing deeper sees it.
+ */
+fun Modifier.edgeBleedMark(bleed: EdgeBleed?): Modifier = if (bleed == null) this else then(EdgeBleedMark(bleed))
+
+/** The [EdgeBleed] this modifier was marked with, or null: `bleed: edges` here draws as `none`. */
+fun Modifier.edgeBleed(): EdgeBleed? = foldIn<EdgeBleed?>(null) { found, element -> found ?: (element as? EdgeBleedMark)?.bleed }
+
+/**
+ * Extends this surface by [bleed]: [EdgeBleed.sides] beyond both sides and [EdgeBleed.top] above it,
+ * without changing where its siblings go, so its fill reaches the window's edges (behind the status
+ * bar at the top). The content is put back with [edgeBleedPadding].
+ */
+fun Modifier.reachEdges(bleed: EdgeBleed): Modifier = layout { measurable, constraints ->
+    val extra = (bleed.sides * 2).roundToPx()
+    val up = bleed.top.roundToPx()
+    val widened = constraints.copy(
+        minWidth = if (constraints.hasBoundedWidth) constraints.minWidth + extra else constraints.minWidth,
+        maxWidth = if (constraints.hasBoundedWidth) constraints.maxWidth + extra else constraints.maxWidth,
+        minHeight = if (constraints.hasBoundedHeight) constraints.minHeight + up else constraints.minHeight,
+        maxHeight = if (constraints.hasBoundedHeight) constraints.maxHeight + up else constraints.maxHeight,
+    )
+    val placeable = measurable.measure(widened)
+    val width = (placeable.width - extra).coerceAtLeast(0)
+    val height = (placeable.height - up).coerceAtLeast(0)
+    layout(width, height) { placeable.place(-extra / 2, -up) }
+}
+
+/** The content of a surface that reaches [bleed]'s edges, back on the page margin and out of the status bar. */
+fun Modifier.edgeBleedPadding(bleed: EdgeBleed): Modifier = padding(start = bleed.sides, end = bleed.sides, top = bleed.safe)
 
 /**
  * Extends this component by [gutter] beyond both sides of the space its parent gives it, without
@@ -113,7 +174,7 @@ fun Modifier.bleedPadding(gutter: Dp): Modifier = if (gutter <= 0.dp) this else 
 @Composable
 fun Bleed(content: @Composable (bleed: Modifier, gutter: Dp) -> Unit) {
     val gutter = LocalGutter.current
-    CompositionLocalProvider(LocalGutter provides 0.dp, LocalSurfaceLead provides false) {
+    CompositionLocalProvider(LocalGutter provides 0.dp, LocalSurfaceLead provides false, LocalBodyTop provides null) {
         content(Modifier.bleed(gutter), gutter)
     }
 }
@@ -149,7 +210,7 @@ val LocalBled = compositionLocalOf { 0.dp }
 @Composable
 fun Bleeding(modifier: Modifier, content: @Composable (Modifier) -> Unit) {
     val gutter = LocalGutter.current
-    CompositionLocalProvider(LocalGutter provides 0.dp, LocalBled provides gutter, LocalSurfaceLead provides false) {
+    CompositionLocalProvider(LocalGutter provides 0.dp, LocalBled provides gutter, LocalSurfaceLead provides false, LocalBodyTop provides null) {
         content(modifier.bleed(gutter))
     }
 }

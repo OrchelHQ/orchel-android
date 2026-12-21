@@ -1,5 +1,10 @@
 package com.orchel.catalog.orchel.g4
 
+import com.orchel.catalog.textLook
+import com.orchel.catalog.with
+import com.orchel.catalog.overlay.overlayPanel
+import com.orchel.catalog.surfaceLook
+import com.orchel.catalog.reportLooks
 import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
@@ -39,6 +44,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.graphics.takeOrElse
 import com.orchel.catalog.LocalOrchelTokens
 import com.orchel.catalog.g1.NoGutter
@@ -87,30 +93,12 @@ internal object OrchelNavigationDrawer : NavigationDrawerComponent() {
         val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
         // Rounded on its trailing corners only: it meets the window's leading edge.
         val shape = RoundedCornerShape(topStart = ZeroCornerSize, bottomStart = ZeroCornerSize, topEnd = container.corner, bottomEnd = container.corner)
-        val reduced = reducedMotion()
-        val motion = LocalOrchelTokens.current.motion.sheetEnter
-        val shown = remember { Animatable(if (reduced) 1f else 0f) }
-        LaunchedEffect(Unit) { if (!reduced) shown.animateTo(1f, motion.spec()) }
-        // A drag toward the leading edge follows the finger; past a third of the panel it closes.
-        var dragged by remember { mutableFloatStateOf(0f) }
-        var width by remember { mutableFloatStateOf(0f) }
-        val inward = if (rtl) -1f else 1f
-        val drag = rememberDraggableState { delta -> dragged = (dragged + delta * inward).coerceAtMost(0f) }
         val scope = this
         Column(
-            Modifier
-                .fillMaxHeight()
-                .widthIn(max = container.width)
-                .fillMaxWidth()
-                .onSizeChanged { width = it.width.toFloat() }
-                .graphicsLayer {
-                    translationX = ((1f - shown.value) * -size.width + dragged) * inward
-                }
-                .draggable(drag, Orientation.Horizontal, onDragStopped = {
-                    if (-dragged > width / 3f) model.drawer.close()
-                    dragged = 0f
-                })
+            slidingPanel(model.drawer, container.width, rtl)
                 .partPanel(container, shape)
+                .overlayPanel()
+                .reportLooks { listOf(container.surfaceLook("container", inset = true)) }
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = container.paddingX, vertical = container.paddingY),
         ) {
@@ -121,13 +109,55 @@ internal object OrchelNavigationDrawer : NavigationDrawerComponent() {
                 Column(Modifier.drawerItems(model.count)) {
                     for (group in model.groups) {
                         group.heading?.let {
-                            OrchelG4Text(it, headings.type, headings.content, Modifier.padding(horizontal = headings.paddingX, vertical = headings.paddingY).semantics { heading() }, maxLines = 1)
+                            // The padding on a wrapper, so the heading's text node is its words alone.
+                            Box(Modifier.padding(horizontal = headings.paddingX, vertical = headings.paddingY)) {
+                                OrchelG4Text(it, headings.type, headings.content, Modifier.reportLooks { listOf(headings.textLook("headings")) }.semantics { heading() }, maxLines = 1)
+                            }
                         }
                         for (entry in group.entries) Item(model, entry)
                     }
                 }
             }
         }
+    }
+
+    /** census-batch-7: a looked panel in the same host, sliding and dragged as the pack's own. */
+    @Composable
+    override fun A2uiComponentScope.DrawLookedDrawer(model: NavigationDrawerModel, modifier: Modifier, width: Dp, panel: @Composable (Modifier) -> Unit) {
+        val drawer = model.drawer
+        val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+        Overlay(drawer.isOpen, onDismiss = drawer::close, kind = OverlayKind.LEADING, title = G4Strings.NAVIGATION, trigger = drawer.trigger) {
+            panel(slidingPanel(drawer, width, rtl).overlayPanel())
+        }
+    }
+
+    /**
+     * The panel's place: the window's height, at most [max] wide, sliding in on the pack's `sheetEnter`
+     * motion (no slide when motion is reduced); a drag toward the leading edge follows the finger and
+     * past a third of the panel closes it.
+     */
+    @Composable
+    private fun slidingPanel(drawer: ScaffoldDrawer, max: Dp, rtl: Boolean): Modifier {
+        val reduced = reducedMotion()
+        val motion = LocalOrchelTokens.current.motion.sheetEnter
+        val shown = remember { Animatable(if (reduced) 1f else 0f) }
+        LaunchedEffect(Unit) { if (!reduced) shown.animateTo(1f, motion.spec()) }
+        var dragged by remember { mutableFloatStateOf(0f) }
+        var width by remember { mutableFloatStateOf(0f) }
+        val inward = if (rtl) -1f else 1f
+        val drag = rememberDraggableState { delta -> dragged = (dragged + delta * inward).coerceAtMost(0f) }
+        return Modifier
+            .fillMaxHeight()
+            .widthIn(max = max)
+            .fillMaxWidth()
+            .onSizeChanged { width = it.width.toFloat() }
+            .graphicsLayer {
+                translationX = ((1f - shown.value) * -size.width + dragged) * inward
+            }
+            .draggable(drag, Orientation.Horizontal, onDragStopped = {
+                if (-dragged > width / 3f) drawer.close()
+                dragged = 0f
+            })
     }
 
     /** One destination: a 48 dp row of icon, label and dot, on the `selected` fill when it is the selected one. */
@@ -146,6 +176,7 @@ internal object OrchelNavigationDrawer : NavigationDrawerComponent() {
                 .heightIn(min = style.minHeight)
                 .clip(style.shape)
                 .drawerItem(model, entry, recipe.indication("items"), interactions)
+                .reportLooks { listOf(style.surfaceLook("items", inset = true).with(style.textLook("items"))) }
                 .background(style.background.takeOrElse { Color.Transparent }, style.shape)
                 .padding(horizontal = style.paddingX),
             verticalAlignment = Alignment.CenterVertically,
@@ -153,7 +184,7 @@ internal object OrchelNavigationDrawer : NavigationDrawerComponent() {
         ) {
             entry.icon?.let { OrchelG4Icon(it, style.content, style.iconSize, filled = selected) }
             OrchelG4Text(entry.label, style.type, style.content, Modifier.weight(1f), maxLines = 1)
-            if (entry.badge) Box(Modifier.size(dot.width, dot.height).partSurface(dot))
+            if (entry.badge) Box(Modifier.size(dot.width, dot.height).partSurface(dot).reportLooks { listOf(dot.surfaceLook("itemsBadge")) })
         }
     }
 }

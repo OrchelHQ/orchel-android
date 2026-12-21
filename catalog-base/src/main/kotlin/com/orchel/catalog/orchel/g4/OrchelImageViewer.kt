@@ -1,5 +1,11 @@
 package com.orchel.catalog.orchel.g4
 
+import com.orchel.catalog.PartLook
+import com.orchel.catalog.with
+import com.orchel.catalog.glyphLook
+import com.orchel.catalog.surfaceLook
+import com.orchel.catalog.reportLooks
+import com.orchel.catalog.icons.iconRole
 import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -53,6 +59,13 @@ internal object OrchelImageViewer : ImageViewerComponent() {
                     role = Role.Image
                 }
                 .zoomable(zoom)
+                .reportLooks {
+                    val loaded = status == MediaImage.Status.LOADED
+                    listOfNotNull(
+                        image.surfaceLook("image").with(PartLook("image", image = loaded)),
+                        if (!loaded) placeholder.surfaceLook("placeholder").with(placeholder.glyphLook("placeholder", iconRole(if (status == MediaImage.Status.LOADING) "image" else "brokenImage"))) else null,
+                    )
+                }
                 .clipToBounds(),
             contentAlignment = Alignment.Center,
         ) {
@@ -72,7 +85,7 @@ internal object OrchelImageViewer : ImageViewerComponent() {
             if (status != MediaImage.Status.LOADED) {
                 val unavailable = status == MediaImage.Status.FAILED || status == MediaImage.Status.REFUSED
                 Column(Modifier.fillMaxSize().background(placeholder.background), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                    OrchelG4Icon(if (unavailable) "brokenImage" else "image", placeholder.content, placeholder.iconSize)
+                    OrchelG4Icon(iconRole(if (unavailable) "brokenImage" else "image"), placeholder.content, placeholder.iconSize)
                     if (unavailable) OrchelG4Text(G4Strings.IMAGE_UNAVAILABLE, placeholder.type, placeholder.content)
                 }
             }

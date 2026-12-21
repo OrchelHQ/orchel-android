@@ -119,7 +119,7 @@ fun Modifier.trailingGlyph(spot: TrailingSpot): Modifier = onGloballyPositioned(
  * chip's action. Drawn nothing itself; [indication] is the pack's pressed feedback, in [shape].
  */
 @Composable
-fun RemoveTarget(spot: TrailingSpot, width: Dp, height: Dp, name: String, onRemove: () -> Unit, indication: Indication?, shape: Shape) {
+fun RemoveTarget(spot: TrailingSpot, width: Dp, height: Dp, name: String, onRemove: () -> Unit, indication: Indication?, shape: Shape, enabled: Boolean = true) {
     val center = spot.center
     if (!center.isSpecified) return
     val density = LocalDensity.current
@@ -132,7 +132,7 @@ fun RemoveTarget(spot: TrailingSpot, width: Dp, height: Dp, name: String, onRemo
             .size(width, height)
             .clip(shape)
             .semantics { contentDescription = name }
-            .clickable(interactionSource = interactions, indication = indication, role = Role.Button, onClick = onRemove),
+            .clickable(interactionSource = interactions, indication = indication, enabled = enabled, role = Role.Button, onClick = onRemove),
     )
 }
 
@@ -140,11 +140,12 @@ fun RemoveTarget(spot: TrailingSpot, width: Dp, height: Dp, name: String, onRemo
 
 /**
  * An input's error text (catalog-range `error`) in [style]: a polite live region, so it is announced
- * when it appears and when it changes, never on a redraw that leaves it as it was.
+ * when it appears and when it changes, never on a redraw that leaves it as it was. [drawn] is the text
+ * as its glyphs are drawn (a looked field's supporting style in a letter case, t3-gaps).
  */
 @Composable
-fun ErrorLine(text: String, style: TextStyle, modifier: Modifier = Modifier) {
-    BasicText(text, modifier.semantics { liveRegion = LiveRegionMode.Polite; error(text) }, style = style)
+fun ErrorLine(text: String, style: TextStyle, modifier: Modifier = Modifier, drawn: String = text) {
+    BasicText(drawn, modifier.semantics { liveRegion = LiveRegionMode.Polite; error(text) }, style = style)
 }
 
 // -- ChoicePicker wheel -----------------------------------------------------------------------------

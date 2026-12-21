@@ -1,5 +1,22 @@
 package com.orchel.catalog.g1
 
+import com.orchel.catalog.g2.takesInput
+import com.orchel.catalog.orchel.a2uiAccessibility
+import com.orchel.catalog.style.ChildBox
+import com.orchel.catalog.style.StackAxis
+import com.orchel.catalog.style.StyledIcon
+import com.orchel.catalog.style.StyledList
+import com.orchel.catalog.style.StyledStack
+import com.orchel.catalog.style.StyledText
+import com.orchel.catalog.style.boxObject
+import com.orchel.catalog.style.LookListItem
+import com.orchel.catalog.style.LookBadge
+import com.orchel.catalog.style.lookObject
+import com.orchel.catalog.style.LookCard
+import com.orchel.catalog.g2.takesInput
+import com.orchel.catalog.style.styleObject
+import com.orchel.core.pack.AvatarTones
+
 import android.provider.Settings
 import androidx.a2ui.compose.runtime.A2uiComponentProperties
 import androidx.a2ui.compose.runtime.A2uiComponentReference
@@ -36,7 +53,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -45,6 +61,8 @@ import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.SemanticsPropertyReceiver
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.isSpecified
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.TextUnitType
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.orchel.catalog.LocalOrchelTokens
@@ -53,7 +71,10 @@ import com.orchel.catalog.LocalNavigationSelection
 import com.orchel.catalog.selects
 import androidx.compose.foundation.background
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.disabled
+import com.orchel.catalog.style.lookOpacity
 import com.orchel.catalog.PartStyle
 import com.orchel.catalog.partSurface
 import androidx.compose.ui.graphics.drawscope.translate
@@ -61,10 +82,11 @@ import androidx.compose.ui.graphics.drawOutline
 import com.orchel.catalog.VisibleProperty
 import com.orchel.catalog.boundButtonAction
 import com.orchel.catalog.boundAction
+import com.orchel.catalog.AvatarColors
+import com.orchel.catalog.LocalRecipes
 import com.orchel.catalog.ToneColors
 import com.orchel.catalog.LocalOrchelContentColor
 import com.orchel.catalog.orchel.Draw
-import com.orchel.catalog.icons.OrchelIcons
 import com.orchel.catalog.media.MediaImage
 import com.orchel.core.profile.BaseProfile
 
@@ -84,6 +106,20 @@ val MediaStatusKey = SemanticsPropertyKey<MediaImage.Status>("OrchelMediaStatus"
 var SemanticsPropertyReceiver.mediaStatus by MediaStatusKey
 
 /**
+ * An icon's own picture ([image], an `asset`) that has not arrived: its room ([sized]) while it is
+ * loading, saying so ([mediaStatus]) and named by its [description] as the picture will be, so the
+ * render worker waits for it and nothing moves when it comes; nothing when it is unavailable.
+ */
+@Composable
+internal fun LoadingAsset(image: MediaImage, sized: Modifier, description: String?) {
+    if (image.status != MediaImage.Status.LOADING) return
+    androidx.compose.foundation.layout.Box(sized.semantics {
+        if (description != null) contentDescription = description
+        mediaStatus = MediaImage.Status.LOADING
+    })
+}
+
+/**
  * This style at the size it has at the default font scale, for the few characters drawn inside a
  * fixed-size shape (an avatar's initials, a step marker's number): the shape does not grow with the
  * font, so the text must not either, or it is cut at twice the font scale. The text there is never
@@ -92,12 +128,13 @@ var SemanticsPropertyReceiver.mediaStatus by MediaStatusKey
  */
 @Composable
 fun TextStyle.unscaled(): TextStyle {
-    val fontScale = LocalDensity.current.fontScale
-    if (fontScale == 1f) return this
-    return copy(
-        fontSize = if (fontSize.isSpecified) fontSize / fontScale else fontSize,
-        lineHeight = if (lineHeight.isSpecified) lineHeight / fontScale else lineHeight,
-    )
+    val density = LocalDensity.current
+    if (density.fontScale == 1f) return this
+    // The sp that draws at the size's own dp under this font scale: Android scales text past 1.03 by a
+    // curve (non-linear font scaling), not by the scale, so dividing by it drew the text smaller than
+    // designed (an avatar's 16 sp initials at text size 2 drew about 12 dp; t3-gaps).
+    fun TextUnit.atDefaultScale(): TextUnit = if (isSpecified && type == TextUnitType.Sp) with(density) { value.dp.toSp() } else this
+    return copy(fontSize = fontSize.atDefaultScale(), lineHeight = lineHeight.atDefaultScale())
 }
 
 /** Whether the system's animator duration scale is 0 (Remove animations): motion then stays static (FR-K-27). */
@@ -168,7 +205,7 @@ enum class BoxAlignment(override val wire: String, val alignment: Alignment) : W
 abstract class BoxContract : A2uiComponent {
     final override val name = "Box"
     override val description = "Stacks its children on top of each other, the later on top, aligned by contentAlignment."
-    override val properties: List<A2uiProperty<*>> get() = listOf(Children, ContentAlignment, ToneProperty, StackPaddingProperty, Shape, Weight)
+    override val properties: List<A2uiProperty<*>> get() = listOf(Children, ContentAlignment, ToneProperty, StackPaddingProperty, Shape, FillProperty, BleedProperty, CornersProperty, Weight)
 
     /**
      * catalog-range: `tone` (a fill from the pack's tones, its content colours inside), `padding` (a
@@ -178,11 +215,16 @@ abstract class BoxContract : A2uiComponent {
     @Composable
     final override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
         val children = properties.bindChildReferences(Children) ?: emptyList()
-        val look = ContainerLook.of(properties, Shape)
+        // sdk-style: a styled Box stacks its children in auto layout's box, placed by `justify` and `align`, and nothing of the pack's.
+        properties.styleObject()?.let { return StyledStack(children, it, StackAxis.STACK, modifier.testTag(g1Tag(name))) }
+        // catalog-reach: `fill`, `bleed` and `corners` ([SurfaceReach]); `bleed: edges` holds only where the body's top Column marked [modifier].
+        val look = ContainerLook.of(properties, Defaults.boxPadding, Shape, Defaults.boxShape) { tone ->
+            SurfaceReach.of(properties, tone, modifier, Defaults.boxFill, Defaults.boxBleed, Defaults.boxCorners)
+        }
         val scrim = scrimTone(children)
         NoGutter {
             val box = modifier.testTag(g1Tag(name)).then(look.modifier(name))
-            look.Content { Draw(children, wireOf(properties.get(ContentAlignment), BoxAlignment.TopStart).alignment, box, scrim) }
+            look.Content { Draw(children, wireOf(properties.get(ContentAlignment), Defaults.boxContentAlignment).alignment, box, scrim) }
         }
     }
 
@@ -214,7 +256,8 @@ abstract class BoxContract : A2uiComponent {
     abstract fun A2uiComponentScope.Draw(children: List<A2uiComponentReference>, alignment: Alignment, modifier: Modifier, scrim: BoxScrim?)
 
     companion object {
-        val Children = A2uiProperty.childList("children", true, "The children, stacked in order.")
+        /** Optional: a styled Box may be childless (base@14's `atLeastOne` of `children` and `style`). */
+        val Children = A2uiProperty.childList("children", false, "The children, stacked in order.")
         val ContentAlignment = enumProperty("contentAlignment", wires<BoxAlignment>(), "Where the children sit in the box.")
         val Shape = enumProperty("shape", wires<BoxShape>(), "Corners from the pack's radii; the content is clipped to them.")
     }
@@ -287,7 +330,7 @@ fun stackGap(component: String, step: StackStep?, defaultPart: String = "contain
 
 /**
  * `Grid` (parts `container`, `children`): equal columns (`columns`, 1 to 6, 2 by default) filled row
- * by row, laid out eagerly (never lazily) so the whole surface scrolls as one, like `List`. Not
+ * by row, laid out eagerly (never lazily) in the surface's own scroll, as a `List` is. Not
  * announced; its children are read in order, row by row. `columns: "auto"` (window-size) takes as many
  * as the pack's minimum item width allows in the width the grid is given ([autoColumns]); a per-size
  * map was resolved by the renderer before the value got here.
@@ -300,7 +343,7 @@ abstract class GridContract : A2uiComponent {
     @Composable
     final override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
         val children = properties.bindChildReferences(Children) ?: emptyList()
-        val spacing = StackStep.of(properties.get(Spacing)) ?: StackStep.Medium
+        val spacing = StackStep.of(properties.get(Spacing)) ?: Defaults.gridSpacing
         val raw = properties.get(Columns)
         if (raw == BaseProfile.AUTO_COLUMNS) {
             val minItem = LocalOrchelTokens.current.layout.minItemWidth
@@ -308,7 +351,7 @@ abstract class GridContract : A2uiComponent {
                 Draw(children, autoColumns(maxWidth, minItem), spacing, Modifier.testTag(g1Tag(name)))
             }
         } else {
-            val columns = (raw as? Number)?.toInt()?.coerceIn(1, 6) ?: 2
+            val columns = (raw as? Number)?.toInt()?.coerceIn(1, 6) ?: Defaults.gridColumns
             Draw(children, columns, spacing, modifier.testTag(g1Tag(name)))
         }
     }
@@ -363,15 +406,20 @@ abstract class ListContract : A2uiComponent {
     @Composable
     final override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
         val children = properties.bindChildReferences(A2uiBasicCatalogV1.List.ChildrenProperty) ?: return
-        val direction = properties.get(A2uiBasicCatalogV1.List.DirectionProperty) ?: A2uiBasicCatalogV1.List.Direction.Default
-        val align = properties.get(A2uiBasicCatalogV1.List.AlignProperty) ?: A2uiBasicCatalogV1.List.Align.Default
+        val direction = properties.get(A2uiBasicCatalogV1.List.DirectionProperty) ?: Defaults.listDirection
+        val align = properties.get(A2uiBasicCatalogV1.List.AlignProperty) ?: Defaults.listAlign
         val empty = properties.get(Empty)
         val pull = remember { PullState() }
         val refresh = listRefresh(properties, pull.fraction)
+        // sdk-style: a styled List is its rows in auto layout's box with its divider, laid out eagerly; nothing of the variant, spacing or recipe, its refresh kept.
+        properties.styleObject()?.let { style ->
+            val listed = modifier.a2uiAccessibility(properties.bind(A2uiBasicCatalogV1.List.AccessibilityProperty), clickable = false)
+            return StyledList(children, direction == A2uiBasicCatalogV1.List.Direction.Horizontal, style, empty, listed, refresh, pull)
+        }
         if (children.isEmpty() && empty != null) {
             EmptyState(empty, direction, align, modifier)
         } else {
-            CompositionLocalProvider(StackSpacing.Local provides StackStep.of(properties.get(StackSpacing.Property))) {
+            CompositionLocalProvider(StackSpacing.Local provides (StackStep.of(properties.get(StackSpacing.Property)) ?: Defaults.listSpacing)) {
                 val variant = if (direction == A2uiBasicCatalogV1.List.Direction.Vertical) ListVariant.of(properties.get(ListVariant.Property)) else ListVariant.Plain
                 val list = ListLook(variant, refresh, pull)
                 Draw(children, direction, align, properties.bind(A2uiBasicCatalogV1.List.AccessibilityProperty), list, modifier)
@@ -379,7 +427,7 @@ abstract class ListContract : A2uiComponent {
         }
     }
 
-    /** The items, eagerly, with the collection info a screen reader announces positions by, in [look]'s variant and with its refresh. */
+    /** The items (past [LIST_EAGER_MOST] only those in view), with the collection info a screen reader announces positions by, in [look]'s variant and with its refresh. */
     @Composable
     abstract fun A2uiComponentScope.Draw(
         children: List<A2uiComponentReference>,
@@ -445,7 +493,7 @@ abstract class SpacerContract : A2uiComponent {
 
     @Composable
     final override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) =
-        Draw(wireOf(properties.get(Size), SpacerSize.Medium), modifier.testTag(g1Tag(name)))
+        Draw(wireOf(properties.get(Size), Defaults.spacerSize), modifier.testTag(g1Tag(name)))
 
     @Composable
     abstract fun A2uiComponentScope.Draw(size: SpacerSize, modifier: Modifier)
@@ -461,12 +509,27 @@ fun A2uiComponentState.isFillSpacer(): Boolean {
     return component.type == "Spacer" && component.properties.get(SpacerContract.Size) == SpacerSize.Fill.wire
 }
 
-/** A child's share of the free space in a Row or Column: its own `weight`, else 1 for a filling spacer or a stretched justify. */
-fun A2uiComponentState.layoutWeight(stretchJustify: Boolean): Float? {
-    val own = (this as? A2uiComponentState.Success)?.component?.properties?.get(A2uiBasicCatalogV1.WeightProperty)?.toFloat()
-    return own ?: if (isFillSpacer() || stretchJustify) 1f else null
+/** Whether this child is a horizontal Divider, the rule a Row gives the width its other children leave. */
+fun A2uiComponentState.isHorizontalDivider(): Boolean {
+    val component = (this as? A2uiComponentState.Success)?.component ?: return false
+    if (component.type != "Divider") return false
+    return (component.properties.get(A2uiBasicCatalogV1.Divider.AxisProperty) ?: A2uiBasicCatalogV1.Divider.Axis.Default) == A2uiBasicCatalogV1.Divider.Axis.Horizontal
 }
 
+/**
+ * A child's share of the free space in a Row or Column: its own `weight`, else 1 for a filling
+ * spacer or a stretched justify, and in a Row ([inRow]) for a horizontal Divider, which takes what
+ * the other children leave as iOS's stack and the canvas draw it (canvas-parts-dividers).
+ */
+fun A2uiComponentState.layoutWeight(stretchJustify: Boolean, inRow: Boolean = false): Float? {
+    // sdk-style: a styled or looked child's `grow` is its weight in a pack's Row or Column, as on iOS.
+    val own = boxObject()?.let { ChildBox.of(this).grow } ?: (this as? A2uiComponentState.Success)?.component?.properties?.get(A2uiBasicCatalogV1.WeightProperty)?.toFloat()
+    return own ?: if (isFillSpacer() || stretchJustify || (inRow && isHorizontalDivider())) 1f else null
+}
+
+
+/** A child's `style`, when it has one. */
+private fun A2uiComponentState.styleOf(): Map<*, *>? = (this as? A2uiComponentState.Success)?.component?.properties?.styleObject()
 
 private fun A2uiComponentState.isConditional(): Boolean =
     (this as? A2uiComponentState.Success)?.component?.properties?.contains(VisibleProperty) == true
@@ -487,7 +550,7 @@ enum class CardPadding(override val wire: String, val detail: String) : Wire {
  * `action`: the whole card is then one button with the platform's press feedback, named by its
  * content ([com.orchel.core.contract.CardContract]).
  */
-class CardLook(val padding: CardPadding, val tone: ToneColors?, val onClick: (() -> Unit)?)
+class CardLook(val padding: CardPadding, val tone: ToneColors?, val onClick: (() -> Unit)?, val reach: SurfaceReach = SurfaceReach.NONE)
 
 /**
  * `Card` (parts `container`, `body`): A2UI's Card (child, accessibility, weight) with the catalog's
@@ -498,7 +561,7 @@ abstract class CardContract : A2uiComponent {
     final override val name = "Card"
     override val description = "A bounded surface, elevated, filled or outlined, around its single child."
     override val properties: List<A2uiProperty<*>>
-        get() = listOf(A2uiBasicCatalogV1.Card.AccessibilityProperty, Weight, A2uiBasicCatalogV1.Card.ChildProperty, Variant, Action, Padding, ToneProperty)
+        get() = listOf(A2uiBasicCatalogV1.Card.AccessibilityProperty, Weight, A2uiBasicCatalogV1.Card.ChildProperty, Variant, Action, Enabled, Padding, ToneProperty, FillProperty, BleedProperty, CornersProperty)
 
     @Composable
     final override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
@@ -506,16 +569,27 @@ abstract class CardContract : A2uiComponent {
         val action = boundAction(properties, Action.key)
         val current by rememberUpdatedState(action)
         val scope = this
+        // census-batch-8: a looked card draws its box by its look under every drawer set, keeping its child, action and what is spoken.
+        properties.lookObject()?.let { raw ->
+            val enabled = takesInput(properties, Enabled)
+            NoGutter {
+                LookCard(child, if (action != null) ({ current?.let(scope::dispatchAction) }) else null, enabled, properties.bind(A2uiBasicCatalogV1.Card.AccessibilityProperty), raw, modifier.testTag(g1Tag(name)))
+            }
+            return
+        }
+        val tone = surfaceTone(properties.get(ToneProperty))
         val look = CardLook(
-            padding = wireOf(properties.get(Padding), CardPadding.Default),
-            tone = surfaceTone(properties.get(ToneProperty)),
+            padding = wireOf(properties.get(Padding), Defaults.cardPadding),
+            tone = tone,
             onClick = if (action != null) ({ current?.let(scope::dispatchAction) }) else null,
+            // catalog-reach: `fill`, `bleed` and `corners`; `bleed: edges` holds only where the body's top Column marked [modifier].
+            reach = SurfaceReach.of(properties, tone, modifier, Defaults.cardFill, Defaults.cardBleed, Defaults.cardCorners),
         )
         // A card has no gutter to bleed through (design-foundations): its inset rules what is inside.
         // It draws its own surface, so what is inside takes its tone, or none (a card on a toned box).
         NoGutter {
             CompositionLocalProvider(LocalSurfaceTone provides look.tone) {
-                Draw(child, wireOf(properties.get(Variant), CardVariant.Outlined), properties.bind(A2uiBasicCatalogV1.Card.AccessibilityProperty), look, modifier.testTag(g1Tag(name)))
+                Draw(child, wireOf(properties.get(Variant), Defaults.cardVariant), properties.bind(A2uiBasicCatalogV1.Card.AccessibilityProperty), look, modifier.testTag(g1Tag(name)))
             }
         }
     }
@@ -527,11 +601,23 @@ abstract class CardContract : A2uiComponent {
         val Variant = enumProperty("variant", wires<CardVariant>(), "The container's look: elevated, filled or outlined.")
         val Action = A2uiProperty.action("action", false, "The whole card is one button raising this.")
         val Padding = enumProperty("padding", wires<CardPadding>(), "The container's inner space: none, compact or default.")
+
+        /** census-batch-8: with an `action`, as Button's `enabled`: anything but true disables it. */
+        val Enabled = com.orchel.catalog.g2.G2Properties.enabled()
     }
 }
 
 /** A `Scaffold`'s children by id: [body] always, the rest when written (`top`, `floating` and `drawer`, catalog-range). */
-class ScaffoldParts(val body: String, val bottom: String?, val navigation: String?, val top: String?, val floating: String?, val drawer: String? = null)
+class ScaffoldParts(
+    val body: String,
+    val bottom: String?,
+    val navigation: String?,
+    val top: String?,
+    val floating: String?,
+    val drawer: String? = null,
+    /** sdk-style: the parts that draw their own look ([ScaffoldBare]). */
+    val bare: ScaffoldBare = ScaffoldBare.NONE,
+)
 
 /**
  * `Scaffold` (parts `body`, `bottom`, `floating`), at the root only (`SCAFFOLD_NOT_ROOT`): a body that scrolls and
@@ -550,7 +636,18 @@ abstract class ScaffoldContract : A2uiComponent {
     @Composable
     final override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
         val body = properties.get(BODY) ?: return
-        Draw(ScaffoldParts(body, properties.get(BOTTOM), properties.get(NAVIGATION), properties.get(TOP), properties.get(FLOATING), properties.get(DRAWER)), modifier)
+        val bottom = properties.get(BOTTOM)
+        val navigation = properties.get(NAVIGATION)
+        val top = properties.get(TOP)
+        val drawnBody = observeA2uiComponentState(body)
+        val bare = ScaffoldBare(
+            body = drawnBody.styleOf() != null,
+            column = (drawnBody as? A2uiComponentState.Success)?.component?.type == "Column",
+            bottom = bottom != null && observeA2uiComponentState(bottom).styleOf() != null,
+            navigation = navigation != null && (observeA2uiComponentState(navigation) as? A2uiComponentState.Success)?.component?.properties?.lookObject() != null,
+            top = top != null && (observeA2uiComponentState(top) as? A2uiComponentState.Success)?.component?.properties?.lookObject() != null,
+        )
+        Draw(ScaffoldParts(body, bottom, navigation, top, properties.get(FLOATING), properties.get(DRAWER), bare), modifier)
     }
 
     @Composable
@@ -630,9 +727,17 @@ abstract class TextContract : A2uiComponent {
     @Composable
     final override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
         val text = properties.bind(A2uiBasicCatalogV1.Text.TextProperty) ?: return
+        // Said by the looked control it is drawn in (a button's label), on the control's own node.
+        com.orchel.catalog.style.SaysWords(spokenName(properties.bind(A2uiBasicCatalogV1.Text.AccessibilityProperty), text) ?: text)
+        // sdk-style: a styled Text is its style's type in a box exactly lines x line height; nothing from variant, step, tone or the recipe.
+        properties.styleObject()?.let { style ->
+            val spoken = spokenName(properties.bind(A2uiBasicCatalogV1.Text.AccessibilityProperty), text)
+            // census-batch-1: `maxLines` beside a style cuts the text to its lines with an ellipsis.
+            return StyledText(text, style, properties.get(Struck) == true, spoken, modifier.testTag(g1Tag(name)), properties.get(MaxLines)?.toInt()?.coerceIn(1, 10))
+        }
         Draw(
             text = text,
-            variant = properties.get(A2uiBasicCatalogV1.Text.VariantProperty) ?: A2uiBasicCatalogV1.Text.Variant.Body,
+            variant = properties.get(A2uiBasicCatalogV1.Text.VariantProperty) ?: Defaults.textVariant,
             maxLines = properties.get(MaxLines)?.toInt()?.coerceIn(1, 10),
             accessibility = properties.bind(A2uiBasicCatalogV1.Text.AccessibilityProperty),
             look = TextLook(
@@ -706,12 +811,11 @@ enum class G1Size(override val wire: String, val detail: String) : Wire {
 class IconGlyph(val name: String?, val asset: String?, val filled: Boolean)
 
 /**
- * `Icon` (part `glyph`): the catalog's named icon in the pack's icon set (Lucide or Material
- * Symbols, compiled in, never fetched; core-components) at the size step the pack's recipe holds
+ * `Icon` (part `glyph`): an icon of the project's set by its own name, drawn from the
+ * release's icons part (sdk-icons-from-data; nothing compiled in) at the size step the pack's recipe holds
  * (`glyph<Size>`), tinted with its `tone` (`glyph<Tone>`) or else the content colour. With a
  * `description` it is an image named by it; without one it is decorative and hidden. catalog-range:
- * `filled` takes the set's filled form where it has one (Material Symbols has one for every glyph;
- * Lucide fills its closed glyphs, the outline otherwise), and `asset` draws the app's own glyph at the
+ * `filled` takes the icon's filled partner where the release carries one, else its line form, and `asset` draws the app's own glyph at the
  * icon's size, tinted only when a `tone` is given. On a toned surface the glyph takes the tone's
  * content colour, as text does.
  */
@@ -722,12 +826,16 @@ abstract class IconContract : A2uiComponent {
 
     @Composable
     final override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
-        val icon = properties.get(Name)?.takeIf { it in OrchelIcons.names }
+        val icon = properties.get(Name)?.takeIf(BaseProfile::isIconName)
         val asset = properties.get(Asset)?.takeIf { icon == null && it.startsWith(ORCHEL_ASSET) }
         if (icon == null && asset == null) return
         val description = properties.bind(Description)?.takeIf { it.isNotBlank() }
+        // Said by the looked control it is drawn in (an icon button's name), on the control's own node.
+        com.orchel.catalog.style.SaysWords(description, described = true)
+        // sdk-style: a styled Icon is the glyph in its style's square and colour.
+        properties.styleObject()?.let { return StyledIcon(icon, asset, properties.get(Filled) == true, description, it, modifier.testTag(g1Tag(name))) }
         val tone = properties.get(Tone)?.let { wireOrNull<TextTone>(it) }
-        Draw(IconGlyph(icon, asset, properties.get(Filled) == true), description, wireOf(properties.get(Size), G1Size.Medium), tone, modifier.testTag(g1Tag(name)))
+        Draw(IconGlyph(icon, asset, properties.get(Filled) == true), description, wireOf(properties.get(Size), Defaults.iconSize), tone, modifier.testTag(g1Tag(name)))
     }
 
     /**
@@ -742,7 +850,7 @@ abstract class IconContract : A2uiComponent {
         private const val ORCHEL_ASSET = "orchel-asset://"
 
         // catalog-range: one of name and asset (PROPERTY_ONE_OF, the validator's), so neither is required here.
-        val Name = A2uiProperty.stringEnum("name", OrchelIcons.names.toList(), false, "The icon, by its catalog name; exactly one of name and asset.")
+        val Name = A2uiProperty.string("name", false, "The icon, by its catalog name; exactly one of name and asset.")
         val Description = A2uiProperty.dynamicString("description", false, "What the icon means; absent, it is decorative.")
         val Size = enumProperty("size", wires<G1Size>(), "xsmall, small, medium, large or xlarge.")
         val Tone = enumProperty("tone", wires<TextTone>(), "The text role the glyph takes; absent, the colour of the text beside it.")
@@ -753,7 +861,9 @@ abstract class IconContract : A2uiComponent {
 
 /** `Image.variant`'s frame from its recipe's `image` part: its size, and the full width when it holds no width (`header`). */
 fun Modifier.imageFrame(part: PartStyle): Modifier =
-    (if (part.width == Dp.Unspecified) fillMaxWidth() else this).size(part.width, part.height)
+    // A size the variant gives is the picture's own: a stretching Row or Column leaves it so (renderer-parity).
+    ownSize(width = part.width != Dp.Unspecified, height = part.height != Dp.Unspecified)
+        .then(if (part.width == Dp.Unspecified) Modifier.fillMaxWidth() else Modifier).size(part.width, part.height)
 
 /** The contract state where a picture's loading stands (Image, Avatar): a refused or unknown source is `failed`. */
 val MediaImage.Status.recipeState: String
@@ -777,7 +887,16 @@ fun contentScaleOf(fit: A2uiBasicCatalogV1.Image.Fit): ContentScale = when (fit)
  * (the recipe's `ring<Brand>`, `ring<Family>`), and [status], a dot on its bottom end edge in the
  * family's colour (`status<Family>`) whose name is read out as the avatar's state.
  */
-class AvatarMarks(val ring: String?, val status: StatusFamily?) {
+class AvatarMarks(val ring: String?, val status: StatusFamily?, val colors: AvatarColors? = null) {
+    /**
+     * catalog-reach `tone`: the frame [part] in the tone's fill (or, for `auto`, its palette entry's,
+     * reach-fit) and its initials or symbol [label] in its content colour; as they are with no tone (`neutral`).
+     */
+    fun frame(part: PartStyle): PartStyle = colors?.let { part.recoloured(background = it.fill, sources = mapOf("background" to it.fillSource)) } ?: part
+
+    /** See [frame]. */
+    fun initials(part: PartStyle): PartStyle = colors?.let { part.recoloured(content = it.content, sources = mapOf("content" to it.contentSource)) } ?: part
+
     /** The `ring` part's detail: `Brand` or the family's. */
     val ringDetail: String? get() = ring?.let { wire -> if (wire == "brand") "Brand" else StatusFamily.of(wire)?.detail }
 
@@ -798,16 +917,27 @@ class AvatarMarks(val ring: String?, val status: StatusFamily?) {
 abstract class AvatarContract : A2uiComponent {
     final override val name = "Avatar"
     override val description = "A round picture of a person or thing from an asset, or its initials."
-    override val properties: List<A2uiProperty<*>> get() = listOf(Url, Initials, Description, Size, Ring, Status, Weight)
+    override val properties: List<A2uiProperty<*>> get() = listOf(Url, Initials, Description, Size, Ring, Status, Tone, Weight)
 
     @Composable
     final override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
+        val initials = properties.bind(Initials)?.trim()?.take(3)?.takeIf { it.isNotEmpty() }
+        val url = pictureOf(properties)
+        // Said by the looked control it is drawn in (an account button's name), on the control's own node.
+        com.orchel.catalog.style.SaysWords(properties.bind(Description)?.takeIf { it.isNotBlank() }, described = true)
+        // census-batch-8: a looked avatar is drawn by its look under every drawer set.
+        properties.lookObject()?.let { raw ->
+            val marks = AvatarMarks(properties.get(Ring), StatusFamily.of(properties.get(Status)), avatarColors(properties.get(Tone), initials))
+            return com.orchel.catalog.style.LookAvatar(url, initials, properties.bind(Description)?.takeIf { it.isNotBlank() }, marks, raw, modifier.testTag(g1Tag(name)))
+        }
         Draw(
-            url = properties.get(Url),
-            initials = properties.bind(Initials)?.trim()?.take(3)?.takeIf { it.isNotEmpty() },
+            url = url,
+            initials = initials,
             description = properties.bind(Description)?.takeIf { it.isNotBlank() },
             size = wireOf(properties.get(Size), G1Size.Medium),
-            marks = AvatarMarks(properties.get(Ring), StatusFamily.of(properties.get(Status))),
+            // catalog-reach `tone`: a surface tone, or `auto`'s entry of the pack's avatar palette picked from
+            // the initials (reach-fit; the core's [AvatarTones.index], shared with iOS).
+            marks = AvatarMarks(properties.get(Ring), StatusFamily.of(properties.get(Status)), avatarColors(properties.get(Tone), initials)),
             modifier = modifier.testTag(g1Tag(name)),
         )
     }
@@ -815,14 +945,42 @@ abstract class AvatarContract : A2uiComponent {
     @Composable
     abstract fun A2uiComponentScope.Draw(url: String?, initials: String?, description: String?, size: G1Size, marks: AvatarMarks, modifier: Modifier)
 
+    /**
+     * The picture's source (proof-lists, base@14): absent, none; given, written or bound (a List row's
+     * own picture), an `orchel-asset://` name, and anything else or a path that holds nothing the empty
+     * source, which the media loader refuses: the initials, as a picture that fails.
+     */
+    @Composable
+    private fun A2uiComponentScope.pictureOf(properties: A2uiComponentProperties): String? {
+        if (!properties.contains(Url)) return null
+        return properties.bind(Url)?.takeIf { it.startsWith(ORCHEL_ASSET) }.orEmpty()
+    }
+
     companion object {
-        val Url = A2uiProperty.string("url", false, "The picture: an orchel-asset:// name compiled into the app.")
+        private const val ORCHEL_ASSET = "orchel-asset://"
+
+        val Url = A2uiProperty.dynamicString("url", false, "The picture: an orchel-asset:// name compiled into the app, written or bound.")
         val Initials = A2uiProperty.dynamicString("initials", false, "Up to three letters drawn when there is no picture.")
         val Description = A2uiProperty.dynamicString("description", false, "Who or what the avatar shows; absent, it is decorative.")
         val Size = enumProperty("size", wires<G1Size>(), "xsmall, small, medium, large or xlarge.")
         val Ring = enumProperty("ring", listOf("brand") + wires<StatusFamily>(), "A ring round the picture, in the brand colour or a status family's.")
         val Status = enumProperty("status", wires<StatusFamily>(), "A dot on the avatar's edge in the family's colour, its name read out.")
+        val Tone = enumProperty("tone", listOf(AvatarTones.NEUTRAL, AvatarTones.AUTO) + AvatarTones.EXPLICIT, "The circle in a surface tone's fill; auto draws an entry of the pack's avatar palette picked from the initials.")
     }
+}
+
+/**
+ * The colours an Avatar of [tone] with [initials] draws in: for `auto`, the pack's avatar palette entry
+ * the initials pick (reach-fit); for an explicit surface tone, that tone's fill and content; null for
+ * `neutral`, absent or a name the pack lacks (the avatar's own recipe colours).
+ */
+@Composable
+@ReadOnlyComposable
+fun avatarColors(tone: String?, initials: String?): AvatarColors? {
+    if (tone == AvatarTones.AUTO) return LocalRecipes.current.avatarColors(initials)
+    val name = AvatarTones.surfaceTone(tone) ?: return null
+    val colors = surfaceTone(name) ?: return null
+    return AvatarColors(colors.fill, colors.content, "tones.$name.fill", "tones.$name.content")
 }
 
 /**
@@ -870,6 +1028,14 @@ enum class StatusFamily(override val wire: String, val detail: String) : Wire {
 /** `Badge.tone`: a status family. */
 typealias BadgeTone = StatusFamily
 
+/**
+ * A Badge's anchor on its child: one node of the child's name and the badge's words. An unlabelled dot
+ * adds no words, so the child is left as it is: a merge there would be a screen-reader stop with
+ * nothing to say when the child is decorative (Android's accessibility audit, a11y-audits).
+ */
+fun Modifier.badgeAnchor(spec: BadgeSpec): Modifier =
+    if (spec.spoken != null) semantics(mergeDescendants = true) {} else this
+
 /** `Badge.style` (core-components): `soft` (the family's container) or `solid` (its fill). */
 enum class BadgeStyle(override val wire: String) : Wire {
     Soft("soft"), Solid("solid"),
@@ -892,6 +1058,18 @@ class BadgeSpec(
     /** The details the drawer reads after `badge`: `badgeTag` for a tag, `badge<Family>`, then `badge<Family>Solid` when solid. */
     val details: Array<String>
         get() = arrayOf(if (variant == BadgeVariant.Tag) "Tag" else "", tone.detail, if (style == BadgeStyle.Solid) tone.detail + "Solid" else "")
+
+    /**
+     * The badge [part] where it is drawn (catalog-reach fix 1): a soft badge with text (a count, label or
+     * tag; not a dot) on a toned surface takes the tone's `control` fill and `controlContent`; as it is otherwise.
+     */
+    @Composable
+    @ReadOnlyComposable
+    fun toned(part: PartStyle): PartStyle {
+        if (style != BadgeStyle.Soft || variant == BadgeVariant.Dot) return part
+        val colors = com.orchel.catalog.g2.controlColors() ?: return part
+        return part.recoloured(background = colors.fill, content = colors.content, tone = colors.tone)
+    }
 }
 
 /**
@@ -921,8 +1099,10 @@ abstract class BadgeContract : A2uiComponent {
             BadgeVariant.Label, BadgeVariant.Tag -> (text ?: "") to text
             BadgeVariant.Dot -> null to text
         }
-        val icon = properties.get(Icon)?.takeIf { variant == BadgeVariant.Tag && it in OrchelIcons.names }
+        val icon = properties.get(Icon)?.takeIf { variant == BadgeVariant.Tag && BaseProfile.isIconName(it) }
         val spec = BadgeSpec(properties.get(Child), variant, wireOf(properties.bind(Tone), BadgeTone.Neutral), shown, spoken, wireOf(properties.get(Style), BadgeStyle.Soft), icon)
+        // census-batch-5: a looked badge draws its look under every drawer set, whatever its variant.
+        properties.lookObject()?.let { return LookBadge(spec, it, modifier.testTag(g1Tag(name))) }
         Draw(spec, modifier.testTag(g1Tag(name)))
     }
 
@@ -937,7 +1117,7 @@ abstract class BadgeContract : A2uiComponent {
         /** catalog-range: a literal family or a path to one (the validator holds a bound value to a string). */
         val Tone = A2uiProperty.dynamicString("tone", false, "A status family: neutral, info, error, warning, away, success, feature, verified, highlighted or stable; or a path to one.")
         val Style = enumProperty("style", wires<BadgeStyle>(), "soft (the family's container) or solid (its fill).")
-        val Icon = A2uiProperty.stringEnum("icon", OrchelIcons.names.toList(), false, "The glyph before a tag's text; only with tag.")
+        val Icon = A2uiProperty.string("icon", false, "The glyph before a tag's text; only with tag.")
     }
 }
 
@@ -960,6 +1140,8 @@ abstract class SkeletonContract : A2uiComponent {
     final override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
         val shape = wireOf(properties.get(Shape), SkeletonShape.Text)
         val lines = if (shape == SkeletonShape.Text) properties.get(Lines)?.toInt()?.coerceIn(1, 6) ?: 1 else 1
+        // census-batch-6: a looked placeholder draws its look under every drawer set, shimmering as the pack's.
+        properties.lookObject()?.let { return com.orchel.catalog.style.LookSkeleton(shape, lines, it, modifier.testTag(g1Tag(name))) }
         Draw(shape, lines, modifier.testTag(g1Tag(name)))
     }
 
@@ -1009,7 +1191,18 @@ class ListItemSpec(
     val supportingLines: Int? = null,
     /** The actions a swipe reveals (catalog-range); null for none. */
     val swipe: SwipeSpec? = null,
+    /**
+     * census-batch-4 `enabled`: false, the row takes no press and raises nothing (its action, its
+     * trailing control's custom action and its swipe actions are left out), is announced disabled and
+     * is drawn at the pack's disabled opacity (a looked row, its look's `disabled` partner).
+     */
+    val enabled: Boolean = true,
 ) {
+    /** This row with no action, as a pack draws it disabled (census-batch-4): nothing to press. */
+    fun copyDisabled(): ListItemSpec = ListItemSpec(
+        headline, supporting, overline, leading, trailing, null, null, selected, gutter, icon, chevron, headlineLines, supportingLines, null, enabled = false,
+    )
+
     /**
      * The row's custom accessibility actions: the trailing Button's, then each swipe action (catalog-range),
      * in one list, since a node keeps the last list it is given.
@@ -1044,7 +1237,7 @@ abstract class ListItemContract : A2uiComponent {
     final override val name = "ListItem"
     override val description = "A row of a headline, optional overline and supporting text, leading and trailing parts, and an optional action."
     override val properties: List<A2uiProperty<*>>
-        get() = listOf(Headline, Supporting, Overline, Leading, Trailing, Action, Icon, Chevron, Selected, HeadlineLines, SupportingLines, SwipeSpec.Property, Weight)
+        get() = listOf(Headline, Supporting, Overline, Leading, Trailing, Action, Icon, Chevron, Selected, HeadlineLines, SupportingLines, SwipeSpec.Property, Enabled, Weight)
 
     @Composable
     override fun A2uiComponentScope.isReady(properties: A2uiComponentProperties): Boolean = properties.bind(Headline) != null
@@ -1063,25 +1256,51 @@ abstract class ListItemContract : A2uiComponent {
         val tint = if (!selected) Modifier else Modifier.semantics { this.selected = true }
         // The gutter the row is drawn in (design-foundations): the drawer set decides cell or bleed.
         val gutter = LocalGutter.current
-        Draw(
-            ListItemSpec(
-                headline = headline,
-                supporting = properties.bind(Supporting)?.takeIf { it.isNotBlank() },
-                overline = properties.bind(Overline)?.takeIf { it.isNotBlank() },
-                leading = properties.get(Leading),
-                trailing = trailing,
-                onClick = if (action != null) ({ current?.let(scope::dispatchAction) }) else null,
-                trailingAction = trailing?.let { trailingButtonAction(it) },
-                selected = selected,
-                gutter = gutter,
-                icon = properties.get(Icon)?.takeIf { properties.get(Leading) == null && it in OrchelIcons.names },
-                chevron = trailing == null && properties.get(Chevron) == true,
-                headlineLines = properties.get(HeadlineLines)?.toInt()?.coerceIn(1, 3),
-                supportingLines = properties.get(SupportingLines)?.toInt()?.coerceIn(1, 4),
-                swipe = SwipeSpec.of(scope, properties),
-            ),
-            modifier.testTag(g1Tag(name)).then(tint),
+        // census-batch-4 `enabled`: anything but true disables; a disabled row raises nothing.
+        val enabled = takesInput(properties, Enabled)
+        val live by rememberUpdatedState(enabled)
+        val spec = ListItemSpec(
+            headline = headline,
+            supporting = properties.bind(Supporting)?.takeIf { it.isNotBlank() },
+            overline = properties.bind(Overline)?.takeIf { it.isNotBlank() },
+            leading = properties.get(Leading),
+            trailing = trailing,
+            onClick = if (action != null) ({ if (live) current?.let(scope::dispatchAction) }) else null,
+            trailingAction = trailing?.let { trailingButtonAction(it) }?.takeIf { enabled },
+            selected = selected,
+            gutter = gutter,
+            icon = properties.get(Icon)?.takeIf { properties.get(Leading) == null && BaseProfile.isIconName(it) },
+            chevron = trailing == null && properties.get(Chevron) == true,
+            headlineLines = properties.get(HeadlineLines)?.toInt()?.coerceIn(1, 3),
+            supportingLines = properties.get(SupportingLines)?.toInt()?.coerceIn(1, 4),
+            swipe = SwipeSpec.of(scope, properties)?.takeIf { enabled },
+            enabled = enabled,
         )
+        val marked = modifier.testTag(g1Tag(name)).then(tint)
+        val look = properties.lookObject()
+        val faded = LocalOrchelTokens.current.opacity.disabled
+        // census-batch-4: a disabled row disables what it holds (its leading and trailing controls take no
+        // input and are announced disabled), as the platforms' own disabled rows do.
+        androidx.compose.runtime.CompositionLocalProvider(com.orchel.catalog.g2.LocalHeldEnabled provides enabled) {
+            when {
+                // census-batch-4: a looked row draws its look under every drawer set, its swipe in the pack's own drawing.
+                look != null -> LookListItem(spec, look, marked) { swipe, shape, outer, cell -> Swiped(swipe, shape, outer, cell) }
+                enabled -> Draw(spec, marked)
+                // Disabled under a pack: no press (its action left out), announced disabled, at the pack's
+                // disabled opacity, drawn as one group so nothing it draws past its bounds is clipped.
+                else -> Draw(spec.copyDisabled(), marked.semantics { disabled() }.lookOpacity(faded))
+            }
+        }
+    }
+
+    /**
+     * census-batch-4: the pack's own swipe drawing round a looked row ([cell], given the modifier the
+     * row's node takes and the long press that opens the pack's menu of the actions), clipped to
+     * [shape]. A pack with no swipe of its own draws the row unswiped.
+     */
+    @Composable
+    open fun A2uiComponentScope.Swiped(swipe: SwipeSpec, shape: androidx.compose.ui.graphics.Shape, modifier: Modifier, cell: @Composable (Modifier, (() -> Unit)?) -> Unit) {
+        cell(modifier, null)
     }
 
     @Composable
@@ -1106,11 +1325,12 @@ abstract class ListItemContract : A2uiComponent {
         val Leading = A2uiProperty.componentId("leading", false, "A leading icon, avatar or image, by id.")
         val Trailing = A2uiProperty.componentId("trailing", false, "A trailing control or meta text, by id.")
         val Action = A2uiProperty.action("action", false, "What tapping the row does.")
-        val Icon = A2uiProperty.stringEnum("icon", OrchelIcons.names.toList(), false, "A leading glyph in a tile; leading wins when both are given.")
+        val Icon = A2uiProperty.string("icon", false, "A leading glyph in a tile; leading wins when both are given.")
         val Chevron = A2uiProperty.boolean("chevron", false, "A trailing chevron; trailing wins when both are given.")
         val Selected = A2uiProperty.dynamicBoolean("selected", false, "The selected state, read out as selected.")
         val HeadlineLines = A2uiProperty.number("headlineLines", false, "The most lines the headline takes, 1 to 3.")
         val SupportingLines = A2uiProperty.number("supportingLines", false, "The most lines the supporting text takes, 1 to 4.")
+        val Enabled = com.orchel.catalog.g2.G2Properties.enabled()
     }
 }
 

@@ -1,5 +1,8 @@
 package com.orchel.catalog.orchel.g3
 
+import com.orchel.catalog.style.LookBanner
+import com.orchel.catalog.style.lookObject
+import com.orchel.catalog.icons.iconRole
 import androidx.a2ui.compose.runtime.A2uiComponentProperties
 import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.a2ui.compose.ui.A2uiComponent
@@ -47,6 +50,8 @@ internal object OrchelBanner : A2uiComponent {
 
     @Composable
     override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
+        // census-batch-5: a looked banner draws its look under every drawer set.
+        properties.lookObject()?.let { return LookBanner(properties, it, modifier) }
         val state = rememberDismissible(properties, alwaysWhenAbsent = true)
         if (!state.shown) return
         val tone = Tone.of(properties.get(G3Properties.tone))
@@ -66,7 +71,7 @@ internal object OrchelBanner : A2uiComponent {
         val mark = @Composable {
             Box(Modifier.size(halo.width.takeOrElse { disc.width }, halo.height.takeOrElse { disc.height }).partSurface(halo), contentAlignment = Alignment.Center) {
                 Box(Modifier.size(disc.width, disc.height).partSurface(disc), contentAlignment = Alignment.Center) {
-                    OrchelIcon(tone.icon, disc, description = tone.spoken, filled = true)
+                    OrchelIcon(iconRole(tone.icon), disc, description = tone.spoken, filled = true)
                 }
             }
         }
@@ -76,13 +81,14 @@ internal object OrchelBanner : A2uiComponent {
                 OrchelText(text, textStyle)
             }
         }
-        // The action's label sits on the words' keyline: its press area reaches into the inset (the design brief, section 6).
+        // The action's label sits on the words' keyline, `action`'s `gap` in from the start (0 in the shipped packs): its
+        // press area reaches into the inset (the design brief, section 6).
         val actionButton = @Composable {
             if (action != null && actionLabel != null) {
-                OrchelTextButton(actionLabel, recipe, "action", onClick = { scope.dispatchAction(action) }, modifier = Modifier.offset(x = -actionStyle.paddingX))
+                OrchelTextButton(actionLabel, recipe, "action", onClick = { scope.dispatchAction(action) }, modifier = Modifier.padding(start = actionStyle.gap).offset(x = -actionStyle.paddingX))
             }
         }
-        val dismiss = @Composable { if (state.dismissible) OrchelIconButton("close", G3Strings.DISMISS, recipe, "dismiss", { state.dismiss() }) }
+        val dismiss = @Composable { if (state.dismissible) OrchelIconButton(iconRole("close"), G3Strings.DISMISS, recipe, "dismiss", { state.dismiss() }) }
         val announced = modifier
             .fillMaxWidth()
             .semantics { liveRegion = if (tone == Tone.ERROR) LiveRegionMode.Assertive else LiveRegionMode.Polite }
@@ -94,7 +100,7 @@ internal object OrchelBanner : A2uiComponent {
                     // The mark and the words are one node; the buttons stay their own.
                     Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) { }, verticalArrangement = Arrangement.spacedBy(container.gap)) {
                         mark()
-                        words(Modifier.fillMaxWidth())
+                        words(Modifier.fillMaxWidth().padding(vertical = textStyle.paddingY))
                     }
                     actionButton()
                 }

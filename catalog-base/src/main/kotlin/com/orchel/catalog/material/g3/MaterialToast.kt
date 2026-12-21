@@ -1,5 +1,21 @@
 package com.orchel.catalog.material.g3
 
+import com.orchel.catalog.style.LookToast
+import com.orchel.catalog.style.lookObject
+import androidx.compose.ui.unit.dp
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarDefaults
+import com.orchel.catalog.material.materialTextLook
+import com.orchel.catalog.material.materialPanelLook
+import com.orchel.catalog.ref
+import com.orchel.catalog.with
+import com.orchel.catalog.PartLook
+import com.orchel.catalog.surfaceLook
+import com.orchel.catalog.glyphLook
+import com.orchel.catalog.textLook
+import com.orchel.catalog.reportLooks
+import com.orchel.catalog.icons.iconRole
+import com.orchel.catalog.overlay.overlayPanel
 import androidx.a2ui.compose.runtime.A2uiComponentProperties
 import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.a2ui.compose.ui.A2uiComponent
@@ -47,6 +63,8 @@ internal object MaterialToast : A2uiComponent {
 
     @Composable
     override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
+        // census-batch-5: a looked toast draws its look under every drawer set, where and for as long as the platform shows it.
+        properties.lookObject()?.let { return LookToast(properties, it) }
         val text = properties.bind(G3Properties.toastText).orEmpty()
         val title = properties.bind(G3Properties.toastTitle)?.takeIf { it.isNotBlank() }
         val state = rememberDismissible(properties, alwaysWhenAbsent = false)
@@ -71,19 +89,24 @@ internal object MaterialToast : A2uiComponent {
                     .padding(horizontal = outer.paddingX, vertical = outer.paddingY)
                     .widthIn(max = container.width)
                     .swipeToDismiss { state.dismiss() }
-                    .dismissActions { state.dismiss() },
+                    .dismissActions { state.dismiss() }
+                    .overlayPanel()
+                    .reportLooks {
+                        // Material's snackbar: its own shape and level-3 shadow round the recipe's fill.
+                        listOf(materialPanelLook("container", container, SnackbarDefaults.shape, elevation = 6.dp, elevationSource = "platform.material.elevationLevel3")) // layout: Material's own snackbar level 3, reported, not drawn
+                    },
                 action = if (action != null && actionLabel != null) {
                     {
                         TextButton(
                             onClick = { state.dismiss(); scope.dispatchAction(action) },
                             colors = ButtonDefaults.textButtonColors(contentColor = actionColor),
-                        ) { Text(actionLabel) }
+                        ) { Text(actionLabel, Modifier.reportLooks { listOf(recipe.part("action").materialTextLook("action", MaterialTheme.typography.labelLarge, "platform.material.labelLarge")) }) }
                     }
                 } else {
                     null
                 },
                 dismissAction = if (duration == "indefinite") {
-                    { CatalogIconButton("close", G3Strings.DISMISS, { state.dismiss() }, tint = dismissColor) }
+                    { CatalogIconButton(iconRole("close"), G3Strings.DISMISS, { state.dismiss() }, tint = dismissColor) }
                 } else {
                     null
                 },
@@ -95,19 +118,19 @@ internal object MaterialToast : A2uiComponent {
                 // A tone leads with its family's glyph in the family's colour (core-components); decorative, the name is the text.
                 val form = if (title != null) "Titled" else ""
                 val words = @Composable {
-                    if (title == null) Text(text)
+                    if (title == null) Text(text, Modifier.reportLooks { listOf(recipe.part("text").materialTextLook("text", MaterialTheme.typography.bodyMedium, "platform.material.bodyMedium")) })
                     else Column {
                         val heading = recipe.part("title")
                         val description = recipe.part("text", "Description")
-                        Text(title, style = LocalTextStyle.current.merge(heading.type), color = heading.content)
-                        Text(text, style = LocalTextStyle.current.merge(description.type), color = description.content)
+                        Text(title, Modifier.reportLooks { listOf(heading.textLook("title")) }, style = LocalTextStyle.current.merge(heading.type), color = heading.content)
+                        Text(text, Modifier.reportLooks { listOf(description.textLook("text")) }, style = LocalTextStyle.current.merge(description.type), color = description.content)
                     }
                 }
                 if (tone == null) words()
                 else {
                     val glyph = recipe.part("icon", form, tone.detail)
                     Row(horizontalArrangement = Arrangement.spacedBy(container.gap), verticalAlignment = if (title != null) Alignment.Top else Alignment.CenterVertically) {
-                        CatalogIcon(tone.icon, modifier = Modifier.size(glyph.iconSize), tint = glyph.content)
+                        CatalogIcon(iconRole(tone.icon), modifier = Modifier.size(glyph.iconSize).reportLooks { listOf(glyph.glyphLook("icon", iconRole(tone.icon))) }, tint = glyph.content)
                         words()
                     }
                 }

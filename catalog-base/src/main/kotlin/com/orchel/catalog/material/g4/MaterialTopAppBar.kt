@@ -1,5 +1,6 @@
 package com.orchel.catalog.material.g4
 
+import com.orchel.catalog.icons.orBlank
 import androidx.compose.foundation.layout.padding
 import com.orchel.catalog.LocalOrchelTokens
 import com.orchel.catalog.g1.LocalBled
@@ -39,9 +40,11 @@ import androidx.compose.ui.unit.dp
 import com.orchel.catalog.g4.BarAlign
 import com.orchel.catalog.g4.BarSize
 import com.orchel.catalog.g4.ChildRef
+import com.orchel.catalog.g4.LeadingPart
 import com.orchel.catalog.g4.TopAppBarComponent
 import com.orchel.catalog.g4.TopAppBarModel
-import com.orchel.catalog.icons.OrchelIcons
+import com.orchel.catalog.icons.catalogIcon
+import com.orchel.catalog.icons.iconRole
 import com.orchel.catalog.recipe
 
 /**
@@ -50,8 +53,8 @@ import com.orchel.catalog.recipe
  * with no window insets and the recipe's fill (by default none: it sits in a surface, not the
  * window's top, and takes the surface's colour) and heights that grow with the font scale so a title
  * is never cut; the title a heading read first, the subtitle under it, the back or close `IconButton`
- * raising `flow.back` or the menu one opening the Scaffold's drawer, the actions as drawn by their own
- * components.
+ * raising `flow.back` or the menu one opening the Scaffold's drawer (or in its slot the leading part,
+ * t3-gaps), the actions as drawn by their own components.
  *
  * A medium or large bar is Material's `TopAppBar` row of navigation and actions at the collapsed
  * height over the title block: the expanded bar's height less that row, the title (two lines at
@@ -76,11 +79,13 @@ internal object MaterialTopAppBar : TopAppBarComponent() {
                 model.subtitle?.let { Text(it, style = subtitle.type, color = subtitle.content) }
             }
         }
+        val scope = this
         val navigation: @Composable () -> Unit = {
             // Back and close raise flow.back; menu opens the Scaffold's drawer (catalog-range).
-            if (model.hasNavigation) IconButton(onClick = model::navigate, modifier = model.navigationTrigger()) { Icon(OrchelIcons.get(model.navigationIcon)!!, contentDescription = model.navigationName) }
+            if (model.hasNavigation) IconButton(onClick = model::navigate, modifier = model.navigationTrigger()) { Icon(catalogIcon(iconRole(model.navigationIcon)).orBlank(), contentDescription = model.navigationName) }
+            // t3-gaps: or the leading part in the same slot, as its own component draws it.
+            else model.leading?.let { scope.LeadingPart(it) }
         }
-        val scope = this
         val actions: @Composable RowScope.() -> Unit = { for (action in model.actions) scope.ChildRef(action) }
         // Outside the gutter, aligned to it (design-foundations): Material's own 16 dp title inset is the compact gutter; wider gutters add the rest.
         val align = (LocalBled.current - LocalOrchelTokens.current.layout.gutter).coerceAtLeast(0.dp) // layout: the gutter's arithmetic, no size of its own
@@ -102,7 +107,7 @@ internal object MaterialTopAppBar : TopAppBarComponent() {
             return
         }
         // Two rows: Material's top row (navigation and actions, at the collapsed height) over the title block.
-        val row = model.hasNavigation || model.actions.isNotEmpty()
+        val row = model.hasNavigation || model.leading != null || model.actions.isNotEmpty()
         Column(if (container.background.isSpecified) bar.background(container.background) else bar) {
             if (row) {
                 val collapsed = if (model.size == BarSize.LARGE) TopAppBarDefaults.LargeAppBarCollapsedHeight else TopAppBarDefaults.MediumAppBarCollapsedHeight

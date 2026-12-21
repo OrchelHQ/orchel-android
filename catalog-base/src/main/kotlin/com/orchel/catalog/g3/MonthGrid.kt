@@ -1,5 +1,11 @@
 package com.orchel.catalog.g3
 
+import com.orchel.catalog.reportLooks
+import com.orchel.catalog.textLook
+import com.orchel.catalog.surfaceLook
+import com.orchel.catalog.with
+import com.orchel.catalog.ref
+
 import androidx.compose.foundation.Indication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.padding
@@ -87,6 +93,7 @@ internal fun MonthGrid(
     modifier: Modifier = Modifier,
     available: Set<LocalDate>? = null,
     marked: Set<LocalDate> = emptySet(),
+    weekdayTypeSource: String? = null,
 ) {
     val recipe = recipe("Calendar")
     val header = recipe.part("header")
@@ -121,15 +128,19 @@ internal fun MonthGrid(
         // header: the month shown, between its buttons.
         Row(Modifier.width(days.minWidth * 7).heightIn(min = header.minHeight), verticalAlignment = Alignment.CenterVertically) {
             navButton(false, canPrevious, previous)
-            BasicText(
-                IsoValues.monthTitle(month, locale),
-                Modifier.weight(1f).semantics { heading(); liveRegion = LiveRegionMode.Polite },
-                style = header.text.copy(textAlign = TextAlign.Center),
-            )
+            // The title's node is its words alone, centred in the room between the buttons.
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                BasicText(
+                    IsoValues.monthTitle(month, locale),
+                    Modifier.semantics { heading(); liveRegion = LiveRegionMode.Polite }.reportLooks { listOf(header.textLook("header")) },
+                    style = header.text.copy(textAlign = TextAlign.Center),
+                )
+            }
             navButton(true, canNext, next)
         }
         // weekdays: the column names, read with each day's full date instead.
-        Row(Modifier.clearAndSetSemantics { }) {
+        // Its looks before the semantics are cleared, which would drop them.
+        Row(Modifier.reportLooks { listOf(weekdays.textLook("weekdays", font = weekdayType, fontSource = weekdayTypeSource ?: weekdays.ref("type"))) }.clearAndSetSemantics { }) {
             for (weekday in layout.weekdays) {
                 BasicText(
                     weekday.getDisplayName(DateTextStyle.NARROW_STANDALONE, locale),
@@ -224,7 +235,12 @@ private fun Day(
         Box(
             Modifier
                 .size(width = days.minWidth - days.paddingX * 2, height = days.minHeight - days.paddingX * 2)
-                .partSurface(ring),
+                .partSurface(ring)
+                .reportLooks {
+                    // The day's mark (a day in a range: the band behind it) and its number.
+                    val surface = if (mark == DayMark.IN_RANGE) ring.surfaceLook("days", fill = range.background, fillSource = range.ref("background")) else ring.surfaceLook("days")
+                    listOf(surface.with(number.textLook("days")))
+                },
             contentAlignment = Alignment.Center,
         ) {
             if (marked) {
