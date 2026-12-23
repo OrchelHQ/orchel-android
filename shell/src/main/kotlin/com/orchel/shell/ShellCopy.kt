@@ -1,6 +1,7 @@
 package com.orchel.shell
 
 import com.orchel.core.action.SheetWords
+import com.orchel.core.transport.FailureCode
 
 /**
  * Every string the shell's native chrome shows (generic-shell, decision 7): the host's copy, passed
@@ -13,13 +14,17 @@ data class ShellCopy(
     val refreshing: String = "Refreshing…",
     val failure: (code: String) -> String = { "Could not load right now ($it)." },
     val unsupported: (code: String) -> String = { "This content is not supported by this version ($it)." },
-    val fallback: (code: String) -> String = { "Showing the installed screen; nothing could be loaded ($it)." },
     /** A route above the root that could not be loaded, transiently. */
     val routeFailure: (route: String, code: String) -> String = { _, code -> "Could not open this right now ($code)." },
     /** A route above the root that cannot be shown: its handle or its definition was refused. */
     val routeUnsupported: (route: String, code: String) -> String = { _, code -> "This cannot be shown ($code)." },
     /**
-     * A screen that is off for now (screen-availability): a live screen the server stopped, drawn in
+     * A screen that needs data in an app with no backend (`NO_BACKEND`): nothing about the screen or this
+     * version is at fault, and trying again brings nothing.
+     */
+    val noBackend: String = "This needs data, and the app has no server to get it from (NO_BACKEND).",
+    /**
+     * A screen that is off for now (screen-availability): a live screen the environment stopped, drawn in
      * its place as a centred page (unavailable-state), this title over the [unavailable] line, with
      * [back] where the stack has an entry under it. Neither says why: nothing the person does brings it back.
      */
@@ -69,3 +74,10 @@ data class ShellCopy(
     /** The supporting line under [screenUpdateTitle]. */
     val screenUpdate: String = "This screen needs a newer version of the app.",
 )
+
+/** What a screen that cannot be shown says: at the root, or above it as [route]. */
+internal fun ShellCopy.unsupportedLine(code: String, route: String? = null): String = when {
+    code == FailureCode.NO_BACKEND.name -> noBackend
+    route != null -> routeUnsupported(route, code)
+    else -> unsupported(code)
+}

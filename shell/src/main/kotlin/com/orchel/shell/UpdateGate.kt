@@ -45,9 +45,6 @@ import com.orchel.catalog.recipe
 import com.orchel.core.update.MinimumAppVersion
 import com.orchel.core.update.UpdateDecision
 
-/** The platform name the Registry keys an environment's minimum app version by. */
-internal const val UPDATE_PLATFORM = "android"
-
 object UpdateGateTags {
     /** The screen over the app while the installed version is below the environment's minimum. */
     const val SCREEN = "orchel.shell.updateRequired"
@@ -56,7 +53,7 @@ object UpdateGateTags {
 
 /**
  * The minimum app version (store-release): when the installed version code is below the one the
- * environment's serving document names ([FlowShell.minimumAppVersion]), Play's immediate in-app update
+ * environment's channel names ([FlowShell.minimumAppVersion]), Play's immediate in-app update
  * starts if Play offers one, and the app is covered either way by a screen that only updates it: a
  * cancelled update comes back to it, and its button starts the update again or opens the app's own
  * store page. With no minimum, or at or above it, nothing is drawn. It names no app: the words are the

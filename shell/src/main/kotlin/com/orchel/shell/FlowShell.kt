@@ -13,12 +13,16 @@ import com.orchel.catalog.CatalogPack
 import com.orchel.catalog.Material3Pack
 import com.orchel.catalog.NavigationSelection
 import com.orchel.catalog.catalogPackOf
+import com.orchel.core.account.PeopleSource
+import com.orchel.core.account.ProviderSignIn
 import com.orchel.core.action.ActionNotice
 import com.orchel.core.action.ActionQueue
 import com.orchel.core.action.ActionView
 import com.orchel.core.bundle.BundleManager
 import com.orchel.core.diagnostics.DiagnosticsSink
 import com.orchel.core.flow.Panes
+import com.orchel.core.load.ReleaseComposer
+import com.orchel.core.load.SurfaceComposer
 import com.orchel.core.pack.ResolvedPack
 import com.orchel.core.shell.FlowController
 import com.orchel.core.shell.RootScroll
@@ -28,14 +32,8 @@ import com.orchel.core.shell.SurfaceSink
 import com.orchel.core.state.SizeClass
 import com.orchel.core.state.StateEngine
 import com.orchel.core.state.WindowClasses
-import com.orchel.core.transport.ActionClient
-import com.orchel.core.transport.BindingResolver
-import com.orchel.core.transport.CompositionClient
-import com.orchel.core.transport.FindingReporter
-import com.orchel.core.transport.SessionProvider
-import com.orchel.core.update.MinimumVersionSource
+import com.orchel.core.transport.AppBackend
 import com.orchel.renderer.SurfaceRenderer
-import java.util.UUID
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
@@ -56,7 +54,7 @@ import com.orchel.core.shell.ShellUiState as CoreShellUiState
 import com.orchel.core.shell.StackEntry as CoreStackEntry
 
 /**
- * Value-free status of the root surface; the retained root stays visible through refresh and failure.
+ * Value-free status of the root surface; what is on screen, whole or its layout alone, stays through a load and a failure.
  * Android's own copy of the core's [CoreShellStatus], which hosts name case by case (a type alias
  * cannot reach nested cases).
  */
@@ -66,9 +64,7 @@ sealed interface ShellStatus {
     data object Ready : ShellStatus
     data class Failure(val code: String) : ShellStatus
     data class Unsupported(val code: String) : ShellStatus
-    /** Nothing from the service could be shown; the installed Tier 0 template is, without any value (hot-bundle-delivery). */
-    data class Fallback(val code: String) : ShellStatus
-    /** The root's route is off (screen-availability): a live screen the server stopped, which an action's replace made the root. */
+    /** The root's route is off (screen-availability): a live screen the environment stopped, which an action's replace made the root. */
     data object Unavailable : ShellStatus
     /** The root's screen names components this build lacks (native-components, D5): "Update the app to use this", with the store link. */
     data class UpdateRequired(val components: List<String>) : ShellStatus
@@ -76,15 +72,12 @@ sealed interface ShellStatus {
 
 /** The core's [CoreShellUiState], with Android's [ShellStatus]. */
 data class ShellUiState(
+    /** Whom the shell is open for: an account's opaque id; null for nobody. */
     val subject: String? = null,
-    /** The session contract the service agreed to, as one line of identifiers; null without a session. */
-    val contract: String? = null,
     /** The active hot bundle, e.g. base-v1@1; null when none is installed. */
     val bundle: String? = null,
-    /** The host's request option for the root's composition (the fixture service's scenario); null for the server's default. */
-    val scenario: String? = null,
-    val status: ShellStatus = ShellStatus.SessionRequired,
-    /** True when a validated, hydrated root surface is committed to the renderer. */
+    val status: ShellStatus = ShellStatus.Loading,
+    /** True when the root's surface is in the renderer: whole, or its validated layout alone while its data is on its way or could not be had. */
     val rootVisible: Boolean = false,
     /** Surfaces on the flow's back stack; 0 before a root is committed. */
     val depth: Int = 0,
@@ -135,9 +128,9 @@ data class PaneLayout(
 
 /**
  * The SDK's host of one flow on Android (generic-shell; FR-T-03, FR-K-07): a view model over the
- * core's [FlowController], which holds every decision (session generation and expiry, the root load
- * and its guards, the back stack, panes, declared actions with undo and confirm, accounts,
- * restoration, the installed-template fallback; see it for the rules). This layer gives it what is
+ * core's [FlowController], which holds every decision (whom it is open for, the channel and the
+ * release it gives this phone, the root load and its guards, the back stack, panes, declared actions
+ * with undo and confirm, accounts, restoration; see it for the rules). This layer gives it what is
  * Android's: [viewModelScope] on the main thread, the [SavedStateHandle] as its saved state, elapsed
  * realtime as its clock, the Compose [renderer] as its sink, the [CatalogPack] each resolved pack draws
  * with, the root's [ScrollState], and the wait a raised action ties to its Button.
@@ -145,30 +138,28 @@ data class PaneLayout(
  * Process death keeps what the controller saves in [saved] and nothing else.
  */
 class FlowShell(
-    sessions: SessionProvider,
-    compositions: CompositionClient,
-    resolver: BindingResolver,
-    reporter: FindingReporter,
-    actionClient: ActionClient,
+    /** The app's backend and its Registry: the transport ([com.orchel.core.transport.OkHttpAppTransport]). */
+    backend: AppBackend,
     bundles: BundleManager,
     diagnostics: DiagnosticsSink,
-    /** Waits out a session's local lifetime; a test can substitute a timer it fires itself. */
-    expiryTimer: suspend (Duration) -> Unit = { delay(it) },
     /**
-     * The clock the session's deadline is kept on. Elapsed realtime keeps counting in deep sleep;
-     * the timer above does not (the main dispatcher delays on uptime), so it can fire late.
+     * Where the app's people come from (device-composes), the same one the transport is given: its
+     * accounts, the same with a guest made silently ([com.orchel.core.account.SilentGuests]), or a test
+     * person of a development runtime. Null for an app that signs nobody in.
      */
+    people: PeopleSource? = null,
+    /** The Google sheet, from the optional `account-google` module; null where the app has none. */
+    google: ProviderSignIn? = null,
+    /** Waits until the channel is due again; a test can substitute a timer it fires itself. */
+    wait: suspend (Duration) -> Unit = { delay(it) },
+    /** The clock the time since the last channel and the time away are measured on: it keeps counting in deep sleep. */
     now: () -> Duration = { SystemClock.elapsedRealtime().milliseconds },
     /** The platform's saved state: what comes back after process death, on the device only. */
     saved: SavedStateHandle = SavedStateHandle(),
-    /** The host's request option for the root's composition until it selects another; see [selectScenario]. */
-    scenario: String? = null,
     /** The style pack to draw with before any bundle or a bundle with none is active: the fallback (style-packs). */
     private val fallbackPack: CatalogPack = Material3Pack,
     /** Told once when an activated bundle changes the theme, with the pack now in effect (FR-K-18); not for the bundle the app starts from. */
     onThemeChanged: (CatalogPack) -> Unit = {},
-    /** The app's accounts, when it has them; the transport is given the same session. */
-    accounts: ShellAccounts? = null,
     /**
      * The device capabilities the host installed (device-capabilities): each `capabilities-<name>`
      * module's plugin, by name. None by default, so a device event answers `unavailable`.
@@ -178,11 +169,8 @@ class FlowShell(
     val files: DeviceFiles? = null,
     /** The nearby-device list the shell's screen draws; the Bluetooth plugin is given the same one. */
     val picker: DevicePicker = DevicePicker.shared,
-    /**
-     * Where the environment's minimum app version is read (store-release): by default the transport
-     * itself when it reads the Registry, so a host has nothing to set. Null reads none.
-     */
-    minimumVersion: MinimumVersionSource? = sessions as? MinimumVersionSource,
+    /** Where definitions come from: the release the phone holds. */
+    composer: SurfaceComposer = ReleaseComposer(bundles),
 ) : ViewModel() {
 
     internal val diagnostics: DiagnosticsSink = developmentSink(diagnostics) { bundles.activeActions().all }
@@ -263,18 +251,18 @@ class FlowShell(
     }
 
     private val controller: FlowController = FlowController(
-        sessions, compositions, resolver, reporter, actionClient, bundles, this.diagnostics,
+        backend, bundles, this.diagnostics,
         sink = sink,
         scope = viewModelScope,
         saved = HandleStore(saved),
-        expiryTimer = expiryTimer,
+        wait = wait,
         now = now,
-        scenario = scenario,
         fallbackPack = fallbackPack.resolved,
         onThemeChanged = { onThemeChanged(_activePack.value) },
-        accounts = accounts,
+        people = people,
+        google = google,
         plugins = plugins,
-        newId = { UUID.randomUUID().toString() },
+        composer = composer,
         rootScroll = scroll,
     )
 
@@ -289,7 +277,7 @@ class FlowShell(
     /** What the actions show and offer; the screen draws the undo bar and the notice from it. */
     val actionView: StateFlow<ActionView> get() = controller.actionView
 
-    /** True once the stored release or the app's baseline has been verified and adopted: a sign-in advertises it, and [Theme] draws its pack from the first frame. */
+    /** True once the stored release or the app's baseline has been verified and adopted: [Theme] draws its pack from the first frame. */
     internal val bundleRestored: StateFlow<Boolean> get() = controller.bundleRestored
 
     /** What the built-in account requests show; for an app without accounts, nobody. */
@@ -304,50 +292,33 @@ class FlowShell(
      */
     val panes: StateFlow<PaneLayout> = controller.panes.mapState { it.android() }
 
-    private val _minimumAppVersion = MutableStateFlow<Long?>(null)
-
     /**
-     * The minimum Android version code of the session's environment, or null (store-release). Read
-     * each time a session opens under a different bundle profile or environment; the screen compares
-     * it with the installed version and offers Play's update or blocks the app ([UpdateGate]).
+     * The lowest Android version code the environment still serves, or null (store-release): what the
+     * last good channel says, also with no network. The screen compares it with the installed version and
+     * offers Play's update or blocks the app ([UpdateGate]).
      */
-    val minimumAppVersion: StateFlow<Long?> = _minimumAppVersion.asStateFlow()
+    val minimumAppVersion: StateFlow<Long?> get() = controller.minimumAppVersion
 
     init {
         controller.start()
         viewModelScope.launch { controller.actionView.collect { actionsDrawn.intValue++ } }
         // The routes whose controls are not drawn (screen-availability), as the controller judges them.
         viewModelScope.launch { controller.hiddenRoutes.collect(renderer::hide) }
-        if (minimumVersion != null) {
-            viewModelScope.launch {
-                sessions.session
-                    .map { session -> session?.contract?.let { c -> c.bundle?.profile?.let { p -> c.knownEnvironment?.let { e -> p to e } } } }
-                    .distinctUntilChanged()
-                    .collect { where ->
-                        if (where != null) _minimumAppVersion.value = minimumVersion.minimumAppVersion(where.first, where.second, UPDATE_PLATFORM)
-                    }
-            }
-        }
     }
 
-    /** The host's request option for the root's composition, kept across process death; it is not part of the session. */
-    fun selectScenario(scenario: String?) = controller.selectScenario(scenario)
+    /** The app is in front of the person again: after 4 minutes or more away its channel is read and its backend woken. The screen calls this when it starts. */
+    fun onForeground() = controller.onForeground()
 
-    /** Opens a session for [subject] through the client's own sign-in ([SessionProvider]). */
-    fun signIn(subject: String) = controller.signIn(subject)
+    /** The person left the app; the screen calls this when it stops. */
+    fun onBackground() = controller.onBackground()
 
+    /** Signs out through the app's own source of people; the shell clears everything of theirs. */
     fun signOut() = controller.signOut()
 
-    /** The host's report that the session ended on its own clock (design D6). Clears exactly as logout does. */
-    fun onSessionExpired() = controller.onSessionExpired()
-
-    /** Ends the session if its local deadline has passed, whether or not the timer has fired. The screen calls this when it starts again. */
-    fun checkLocalExpiry(): Boolean = controller.checkLocalExpiry()
-
-    /** The native retry action: a new load for the current session, or a new session when the last one was refused. */
+    /** The native retry action: one new load of the root. */
     fun retry() = controller.retry()
 
-    /** Loads the root again for the current session (refresh); the committed root stays until the new one commits. */
+    /** Loads the root again (refresh); what is on screen stays until the new one commits. */
     fun load() = controller.load()
 
     /** The root's scroll position once it settles while the root is on top, into its scope (when declared), so it is kept across process death. */
@@ -427,11 +398,9 @@ class FlowShell(
         /** No bundle is stored, shipped or served: nothing can be shown. */
         const val BUNDLE_UNAVAILABLE = FlowController.BUNDLE_UNAVAILABLE
 
-        /** Saved-state keys; see [FlowController.SAVED_SESSION]. */
-        const val SAVED_SESSION = FlowController.SAVED_SESSION
+        /** Saved-state keys; see [FlowController.SAVED_PERSON]. */
+        const val SAVED_PERSON = FlowController.SAVED_PERSON
         const val SAVED_STACK = FlowController.SAVED_STACK
-        const val SAVED_SEQUENCE = FlowController.SAVED_SEQUENCE
-        const val SAVED_SCENARIO = FlowController.SAVED_SCENARIO
 
         /** How long the undo bar stays when touch exploration is off. */
         const val UNDO_MILLIS = FlowController.UNDO_MILLIS
@@ -439,12 +408,6 @@ class FlowShell(
         /** How long a notice of what was done stays (Material's short snackbar), and one of what was not (its long one). */
         const val NOTICE_MILLIS = FlowController.NOTICE_MILLIS
         const val NOTICE_LONG_MILLIS = FlowController.NOTICE_LONG_MILLIS
-
-        /** The lifetime assumed when a session carries none (or a non-positive one): the fixture service's grant. */
-        const val DEFAULT_SESSION_SECONDS = FlowController.DEFAULT_SESSION_SECONDS
-
-        /** Ends a session locally a little before the service would; see [FlowController.localLifetime]. */
-        fun localLifetime(issuedSeconds: Int): Duration = FlowController.localLifetime(issuedSeconds)
     }
 }
 
@@ -469,12 +432,11 @@ private fun CoreShellStatus.android(): ShellStatus = when (this) {
     CoreShellStatus.Ready -> ShellStatus.Ready
     is CoreShellStatus.Failure -> ShellStatus.Failure(code)
     is CoreShellStatus.Unsupported -> ShellStatus.Unsupported(code)
-    is CoreShellStatus.Fallback -> ShellStatus.Fallback(code)
     CoreShellStatus.Unavailable -> ShellStatus.Unavailable
     is CoreShellStatus.UpdateRequired -> ShellStatus.UpdateRequired(components)
 }
 
-private fun CoreShellUiState.android() = ShellUiState(subject, contract, bundle, scenario, status.android(), rootVisible, depth)
+private fun CoreShellUiState.android() = ShellUiState(subject, bundle, status.android(), rootVisible, depth)
 
 private fun CorePaneLayout.android() = PaneLayout(main?.android, beside?.android, kind, emptyPane, mainPane, besidePane)
 

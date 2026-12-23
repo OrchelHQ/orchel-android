@@ -1,6 +1,8 @@
 package com.orchel.core.transport
 
+import com.orchel.core.account.Person
 import com.orchel.core.bundle.SigningKeys
+import com.orchel.core.report.DeviceReport
 import com.orchel.core.profile.BaseProfile
 import com.orchel.core.protocol.ActionAnswer
 import com.orchel.core.protocol.ActionConfirmRequest
@@ -8,30 +10,10 @@ import com.orchel.core.protocol.ActionInvokeRequest
 import com.orchel.core.protocol.ActionPrepareAnswer
 import com.orchel.core.protocol.ActionPrepareRequest
 import com.orchel.core.protocol.ActionUndoRequest
-import com.orchel.core.protocol.BindingResolveRequest
-import com.orchel.core.protocol.BindingResolveResponse
 import com.orchel.core.protocol.BundleRef
-import com.orchel.core.protocol.CompositionEnvelope
-import com.orchel.core.protocol.NavigationHandle
-import com.orchel.core.protocol.SessionContract
 import com.orchel.core.protocol.SessionState
-import kotlinx.coroutines.flow.StateFlow
-
-/**
- * An authenticated fixture session. The token never leaves the transport layer. [expiresInSeconds]
- * is the lifetime the service granted when it issued the session, if it said. [ref] is the
- * session's non-secret reference, which every definition of the session must carry, and
- * [contract] what the service agreed to compose within when the session opened.
- */
-data class Session(
-    val token: String,
-    val subject: String,
-    val expiresInSeconds: Int? = null,
-    val ref: String,
-    val contract: SessionContract,
-) {
-    override fun toString(): String = "Session(subject=$subject, ref=$ref)"
-}
+import com.orchel.core.protocol.SurfaceLoadAnswer
+import com.orchel.core.protocol.SurfaceLoadRequest
 
 /** Value-free transport failure codes; the only thing a failure path may show or log. */
 enum class FailureCode {
@@ -42,9 +24,7 @@ enum class FailureCode {
     REDIRECT_REFUSED,
     OVERSIZED,
     MALFORMED,
-    /** The service refused the session or the composition as incompatible with this build (409). */
-    INCOMPATIBLE,
-    /** The egress guard refused a destination outside the configured origin; nothing was sent. */
+    /** The egress guard refused a destination outside the configured origins; nothing was sent. */
     EGRESS_BLOCKED,
     /**
      * The service refused a handle: a navigation handle, or an action's load or position (another
@@ -52,10 +32,14 @@ enum class FailureCode {
      */
     HANDLE_INVALID,
     /**
-     * The service refused a surface's load because the route's screen is off (screen-availability; 422):
-     * the shell pops the entry or shows it unavailable, and the route is off from then on.
+     * The app's backend refused a load its definition cannot answer (a field or a surface it lacks, a
+     * request it does not take; 422): asking again is refused the same way.
      */
-    ROUTE_OFF,
+    LOAD_REFUSED,
+    /** The app has no backend of its own, so what the screen needs cannot be asked for; nothing was sent. */
+    NO_BACKEND,
+    /** The screen has data and nobody is signed in to load it for; nothing was sent. */
+    SIGN_IN_REQUIRED,
     /** The service refused an undo: the operation cannot be reversed now (422). */
     UNDO_UNAVAILABLE,
     /** The trust zone refused an action with a code of its own, carried in [Fetched.Failed.refusal] (422). */
@@ -72,28 +56,23 @@ sealed interface Fetched<out T> {
     data class Failed(val code: FailureCode, val status: Int? = null, val refusal: String? = null, val has: Long? = null) : Fetched<Nothing>
 }
 
-interface SessionProvider {
-    val session: StateFlow<Session?>
-    /** Opens a session, advertising the build and [bundle], the one the device has active. */
-    suspend fun signIn(subject: String, bundle: BundleRef? = null, theme: String = BaseProfile.THEME): Fetched<Session>
-    fun signOut()
+/**
+ * The app's backend, called directly (backend-direct, device-composes): one load per screen that has
+ * data, the declared actions, and a wake. Every call but the wake is made for a [Person], whose
+ * credential the transport takes from the app's [com.orchel.core.account.PeopleSource].
+ */
+interface AppBackend : ActionClient {
+    /**
+     * `POST /v1/surfaces/{surface}:load`: runs the surface's reads once and answers the values of the
+     * fields asked with the id of the load, which handles and actions name.
+     */
+    suspend fun load(person: Person, surface: String, request: SurfaceLoadRequest): Fetched<SurfaceLoadAnswer>
 
     /**
-     * Reinstates a session the host kept across process death (persistence-and-restoration). No
-     * request is made; the first one that uses it is checked by the service like any other.
+     * `POST /wake`: the app is open, so a sleeping database may start. It carries no body, credential or
+     * identifier, and nothing waits for it or is told how it went.
      */
-    fun restore(session: Session)
-}
-
-interface CompositionClient {
-    /** Any route's [surface], with the route's [handle] when it takes one, and the host's [scenario]. */
-    suspend fun fetchSurface(
-        session: Session,
-        surface: String,
-        handle: NavigationHandle?,
-        scenario: String?,
-        requestId: String,
-    ): Fetched<CompositionEnvelope>
+    suspend fun wake()
 }
 
 /**
@@ -102,28 +81,11 @@ interface CompositionClient {
  * key, never a record field; and the action's declared arguments, what the person typed, in its body.
  */
 interface ActionClient {
-    suspend fun invoke(session: Session, request: ActionInvokeRequest): Fetched<ActionAnswer>
-    suspend fun prepare(session: Session, request: ActionPrepareRequest): Fetched<ActionPrepareAnswer>
-    suspend fun confirm(session: Session, request: ActionConfirmRequest): Fetched<ActionAnswer>
-    suspend fun undo(session: Session, request: ActionUndoRequest): Fetched<ActionAnswer>
-    suspend fun sessionState(session: Session): Fetched<SessionState>
-}
-
-interface BindingResolver {
-    suspend fun resolve(session: Session, request: BindingResolveRequest): Fetched<BindingResolveResponse>
-}
-
-/** Reports a rejected definition by load id, or a refused bundle by reference, with its finding code (FR-K-17). */
-interface FindingReporter {
-    suspend fun report(session: Session, loadId: String, code: String): Fetched<Unit>
-    suspend fun reportBundle(session: Session, bundle: BundleRef, code: String): Fetched<Unit>
-
-    /**
-     * A screen of [bundle] this build cannot draw (native-components, D5): `SCREEN_UPDATE_REQUIRED`
-     * with its template id and the components it lacks. Not a refusal of the release. A reporter that
-     * does not send it answers Ok.
-     */
-    suspend fun reportScreen(session: Session, bundle: BundleRef, screen: String, components: List<String>): Fetched<Unit> = Fetched.Ok(Unit, 0)
+    suspend fun invoke(person: Person, request: ActionInvokeRequest): Fetched<ActionAnswer>
+    suspend fun prepare(person: Person, request: ActionPrepareRequest): Fetched<ActionPrepareAnswer>
+    suspend fun confirm(person: Person, request: ActionConfirmRequest): Fetched<ActionAnswer>
+    suspend fun undo(person: Person, request: ActionUndoRequest): Fetched<ActionAnswer>
+    suspend fun sessionState(person: Person): Fetched<SessionState>
 }
 
 /**
@@ -150,8 +112,21 @@ class SignedIndex(
     val keyId: String = BaseProfile.Signing.KEY_ID,
 )
 
-/** Fetches a release from the Registry origin. No session: bundles hold no personal data. */
+/**
+ * An environment's signed channel (`orchel.channel/1`; release-channel) as the Registry served it: the
+ * exact bytes, their signature and the id of the key that made it, as a [SignedIndex] is. Verified
+ * before anything is parsed.
+ */
+class SignedChannel(val bytes: ByteArray, val signature: ByteArray, val keyId: String = BaseProfile.Signing.KEY_ID)
+
+/** Reads the Registry's origin: the channel, and the releases it names. Nothing is sent about a person. */
 interface BundleClient {
+    /** The environment this build follows (`development`, `staging` or `production`): the one the host names, fixed for the process. */
+    val environment: String
+
+    /** `GET /v1/channels/{environment}/{profile}`: the signed channel of [environment], at most one download. */
+    suspend fun fetchChannel(profile: String): Fetched<SignedChannel>
+
     /**
      * `GET /v1/bundles/{profile}/{version}`: the signed index, at most one download; a longer one is
      * [FailureCode.OVERSIZED] (`BUNDLE_LIMIT` `indexBytes`).
@@ -167,8 +142,14 @@ interface BundleClient {
 
     /**
      * The Registry's keys document (`GET /v1/keys`; registry-signing-keys), read only when an index
-     * names a key the app does not trust yet. Public data, no session. A client that cannot reach it
+     * or a channel names a key the app does not trust yet. Public data. A client that cannot reach it
      * answers a failure, and such an index is refused `BUNDLE_SIGNATURE`.
      */
     suspend fun fetchKeys(): Fetched<SigningKeys> = Fetched.Failed(FailureCode.EGRESS_BLOCKED)
+
+    /**
+     * `POST /v1/environments/{environment}/reports` (device-reports): what went wrong with a release or a
+     * screen of [environment]. Tried once; nobody is told how it went. A client with no Registry sends nothing.
+     */
+    suspend fun report(report: DeviceReport) = Unit
 }

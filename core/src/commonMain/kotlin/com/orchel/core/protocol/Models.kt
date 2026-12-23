@@ -10,7 +10,7 @@ import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * Hand-written mirrors of orchel-platform/packages/contracts/schemas. Contract tests check them
- * against the golden envelopes exported by the fixture service.
+ * against the platform's golden envelopes.
  */
 
 @Serializable
@@ -71,37 +71,40 @@ enum class FillType {
 @Serializable
 data class FillDescriptor(val dataPath: String, val type: FillType, val maxLength: Int)
 
+/**
+ * One load of a surface from the app's backend (`trust-zone-runtime.json`, `/v1/surfaces/{surface}:load`
+ * with `values`): the [fields] the layout binds, and the [handle] of a route that takes one.
+ */
 @Serializable
-data class BindingResolveRequest(val loadId: String, val refs: List<String>)
-
-@Serializable
-data class BindingResolveResponse(val loadId: String, val results: List<BindingResult>)
-
-@Serializable
-data class BindingResult(
-    val ref: String,
-    val status: String,
-    val value: JsonObject? = null,
-    val code: String? = null,
-) {
-    val isResolved: Boolean get() = status == "resolved" && value != null
+data class SurfaceLoadRequest(val fields: List<String>, val values: Boolean, val handle: NavigationHandle? = null) {
+    constructor(fields: List<String>, handle: NavigationHandle?) : this(fields, true, handle)
 }
 
-/** One bundle version of one profile (session-open.schema.json, bundle.schema.json). */
+/** The load the backend now knows, which handles and actions name, with the values it had for the fields asked. */
+@Serializable
+data class SurfaceLoadAnswer(val loadId: String, val values: List<FieldValue>)
+
+/** One field's value in its binding type's wrapper. A field with nothing to give is not answered. */
+@Serializable
+data class FieldValue(val field: String, val value: JsonObject) {
+    override fun toString(): String = "FieldValue($field)"
+}
+
+/** One bundle version of one profile (bundle.schema.json). */
 @Serializable
 data class BundleRef(val profile: String, val version: Int) {
     override fun toString(): String = "$profile@$version"
 }
 
-/** What the installed build supports, sent once when a session opens (session-open.schema.json). */
+/** What the installed build supports: what a release's requirements are judged against, on the phone. Sent nowhere. */
 @Serializable
 data class ClientAdvertisement(
     val envelopes: List<String>,
     val protocols: List<String>,
     /**
      * The identity of the catalog compiled into the build, the base's or the app's own
-     * (native-components): metadata for people, echoed by the session contract as `catalogId`, and
-     * never a fit rule.
+     * (native-components): what every definition names as its catalog and a `catalog` rule is judged by,
+     * and never a fit rule.
      */
     val catalog: String,
     /**
@@ -112,87 +115,26 @@ data class ClientAdvertisement(
      */
     val components: Map<String, String>,
     val themes: List<String>,
-    /** Action event names the host handles; a template needing any other is never served. */
+    /** Action event names the host handles; a release needing any other does not fit. */
     val actions: List<String>,
     /** The effect classes this build honours; an app's declared action runs only under one of them. */
     val effects: List<String>,
     val sdk: SdkInfo,
     /**
-     * The release the device has active, left out when it holds none (bundle-parts-device). The surface
-     * server composes from it, not from the version the contract names, until the device reports the new one.
-     */
-    val activeBundle: BundleRef? = null,
-    /**
-     * The device's locale, one BCP 47 tag (screen-selectors): the surface server matches a screen's
-     * locale alternates against it, exactly or by language. Absent, no locale alternate matches.
-     */
-    val locale: String? = null,
-    /**
      * The optional runtime features this build supports (canonical-layouts): `panes`, the list-detail
-     * and supporting panes a compiled flow may mark. The Registry and the surface server name a bundle
-     * requiring a feature only to a build that advertises it. Absent, the build advertises none.
+     * and supporting panes a compiled flow may mark. A release requiring a feature
+     * fits only a build that advertises it. Absent, the build advertises none.
      */
     val features: List<String>? = null,
     /**
      * The plugins this build installed (device-capabilities), sorted; never which permissions were
-     * granted. A bundle requiring a plugin a build lacks is never named to it. Absent, the build has none.
+     * granted. A release requiring a plugin a build lacks does not fit it. Absent, the build has none.
      */
     val plugins: List<String>? = null,
 )
 
 @Serializable
 data class SdkInfo(val platform: String, val version: String)
-
-/**
- * The one format, protocol, catalog and theme every definition of a session uses, chosen by the
- * service from the advertisement. The device accepts a definition only if it declares exactly these.
- */
-@Serializable
-data class SessionContract(
-    val envelope: String,
-    val protocol: String,
-    val catalogId: String,
-    val theme: String,
-    /** The Registry's current bundle, when it answered. Not negotiated: the device fetches it when its active one differs. */
-    val bundle: BundleRef? = null,
-    /**
-     * The composition server's own environment (device-counts): the device checks in under it once a
-     * day and names it on bundle fetches. Absent from an older server; a value outside
-     * [ENVIRONMENTS] is kept but never sent, as if absent.
-     */
-    val environment: String? = null,
-    /**
-     * The routes that are off for this session (screen-availability), sorted: the server's answer to
-     * every availability rule of the version it composes from. Sent, possibly empty, only to a build
-     * that advertises `availability`; absent when the server could not judge, and the device then keeps
-     * the answer it had ([com.orchel.core.flow.Availability]). A route named here whose signed flow
-     * entry carries no rule is ignored.
-     */
-    val off: List<String>? = null,
-) {
-    /** [environment] when it is one the device sends; null otherwise. */
-    val knownEnvironment: String? get() = environment?.takeIf { it in ENVIRONMENTS }
-
-    companion object {
-        /** session-open.schema.json's environments. */
-        val ENVIRONMENTS: Set<String> = setOf("development", "staging", "production")
-    }
-}
-
-/**
- * The device's report of a rejected definition by load id, or of a refused bundle by its reference,
- * with the finding code (FR-K-17). Nothing else.
- */
-@Serializable
-data class DeviceFindingReport(
-    val loadId: String? = null,
-    val code: String,
-    val bundle: BundleRef? = null,
-    /** With `SCREEN_UPDATE_REQUIRED` only (native-components): the template id this build cannot draw. */
-    val screen: String? = null,
-    /** With `SCREEN_UPDATE_REQUIRED` only: the components it lacks or holds at another digest, sorted. Names, never content. */
-    val components: List<String>? = null,
-)
 
 // -- hot bundles (bundle.schema.json, template.schema.json) -----------------------------------------
 
@@ -226,6 +168,12 @@ data class BundleDocument(
      * rules (rule ICON); nothing compiled draws in its place.
      */
     val icons: com.orchel.core.icons.BundleIcons? = null,
+    /**
+     * Which layout each surface takes and whether its screens are on, by surface (release-channel): the
+     * rules [com.orchel.core.flow.ScreenRules] judges on the phone. Every release in parts carries them
+     * (its first shared part); null only in a whole document from before them.
+     */
+    val rules: Map<String, SurfaceRules>? = null,
 ) {
     /**
      * The pack a device of [platform] draws with: its own `packs` entry, or on Android an older
@@ -304,6 +252,9 @@ data class FlowDocument(
     /** The route shown while nobody is signed in (account-events): a route with no handle whose templates need no load. */
     val signedOut: String? = null,
 ) {
+    /** The app's sign-in screen, where nobody starts: [signedOut], when it is a route that opens with no handle; else null. */
+    val signInRoute: String? get() = signedOut?.takeIf { routes[it]?.let { route -> route.handle == null } == true }
+
     companion object {
         const val FORMAT = "orchel.flow/1"
     }
@@ -326,9 +277,9 @@ data class FlowRoute(
     val supporting: String? = null,
     /**
      * The form of the availability rule of the route's screen (screen-availability): `"onWhen"`, a
-     * screen not yet released, off until the server says otherwise, or `"offWhen"`, a live screen the
-     * server may turn off. Only the form: the rule's condition never reaches a device. Only a route
-     * that carries it can be off ([com.orchel.core.flow.Availability]); never the root or the
+     * screen not yet released, off until its condition holds, or `"offWhen"`, a live screen that can be
+     * turned off. The condition itself is in the release's signed `rules`, judged on the phone. Only a
+     * route that carries the form can be off ([com.orchel.core.flow.ScreenRules]); never the root or the
      * signed-out route. Absent keeps the document's bytes.
      */
     val availability: String? = null,
@@ -424,28 +375,31 @@ data class TemplateRequires(
 @Serializable
 data class TemplateBinding(val field: String, val dataPath: String, val type: BindingType, val required: Boolean)
 
-@Serializable
-data class FixtureSessionRequest(val subject: String, val client: ClientAdvertisement)
+// -- the release's rules (bundle.schema.json, `Rules`; release-channel) ----------------------------
 
+/** One surface's rules: its [default] layout, the [alternates] in order, and its screens' [availability] when they carry one. */
 @Serializable
-data class FixtureSessionResponse(
-    val session: String,
-    val sessionRef: String,
-    val subject: String,
-    val expiresInSeconds: Int,
-    val contract: SessionContract,
-)
+data class SurfaceRules(val default: String, val alternates: List<AlternateRule>, val availability: SurfaceAvailability? = null)
 
-/**
- * What the device asks the composition server for: a [surface], with a [handle] when its route takes
- * one. Nothing private: the handle is a load id and a position.
- */
+/** [template] is the surface's layout while [condition] holds and no alternate before it does. */
 @Serializable
-data class CompositionRequest(
-    val scenario: String? = null,
-    val surface: String? = null,
-    val handle: NavigationHandle? = null,
-)
+data class AlternateRule(val template: String, @SerialName("when") val condition: RuleWhen)
+
+/** The [routes] that compose a surface are off until [onWhen] holds, or while [offWhen] does: exactly one of the two. */
+@Serializable
+data class SurfaceAvailability(val onWhen: RuleWhen? = null, val offWhen: RuleWhen? = null, val routes: List<String>) {
+    init {
+        require((onWhen == null) != (offWhen == null)) { "an availability rule has one condition" }
+    }
+}
+
+/** What a rule asks: a [flag] that is on, a [locale] the device speaks, or a [catalog] version range. Exactly one. */
+@Serializable
+data class RuleWhen(val flag: String? = null, val locale: String? = null, val catalog: String? = null) {
+    init {
+        require(listOfNotNull(flag, locale, catalog).size == 1) { "a rule asks one thing" }
+    }
+}
 
 /** A committed load and the item's position in that load's record list (state-scopes-and-flow, decision 3). */
 @Serializable

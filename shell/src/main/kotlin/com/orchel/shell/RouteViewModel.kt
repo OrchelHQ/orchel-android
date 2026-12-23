@@ -15,7 +15,7 @@ sealed interface RouteStatus {
     data object Ready : RouteStatus
     data class Failure(val code: String) : RouteStatus
     data class Unsupported(val code: String) : RouteStatus
-    /** The entry's route is off (screen-availability): a live screen the server stopped. No load is asked; the shell says so, with back. */
+    /** The entry's route is off (screen-availability): a live screen the environment stopped. No load is asked; the shell says so, with back. */
     data object Unavailable : RouteStatus
     /**
      * The entry's screen names components this build lacks, or holds at another contract digest
@@ -36,6 +36,9 @@ typealias CommittedLoad = com.orchel.core.shell.CommittedLoad
  */
 class RouteViewModel internal constructor(internal val controller: RouteController) : ViewModel(controller.scope) {
     val status: StateFlow<RouteStatus> = controller.status.mapState { it.android() }
+
+    /** Whether the surface is in the renderer: whole, or its layout alone while its data is on its way or could not be had. */
+    val visible: StateFlow<Boolean> get() = controller.visible
 
     /** True while the committed surface on screen is being loaded again. */
     val reloading: StateFlow<Boolean> get() = controller.reloading

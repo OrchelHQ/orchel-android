@@ -19,8 +19,8 @@ import com.orchel.core.protocol.FlowDocument
 import com.orchel.core.protocol.FlowEdge
 import com.orchel.core.protocol.FlowRoute
 import com.orchel.core.protocol.Template
-import com.orchel.core.flow.Availability
 import com.orchel.core.flow.BackStack
+import com.orchel.core.flow.ScreenRules
 import com.orchel.core.icons.BundleIcons
 import com.orchel.core.icons.IconValues
 import com.orchel.core.icons.ReleaseIcons
@@ -156,6 +156,9 @@ class VerifiedBundle private constructor(
         val resolved = ReleaseFit.resolve(template.components, ::drawable)
         return if (resolved === template.components) template else template.copy(components = resolved)
     }
+
+    /** The rules the release's layouts and screens are chosen by; none for a document that carries none. */
+    val rules: Map<String, com.orchel.core.protocol.SurfaceRules> get() = document.rules.orEmpty()
 
     /** The bundle's one flow, or null: then every navigate goes nowhere (FLOW_TARGET_UNKNOWN). */
     val flow: FlowDocument? get() = document.flows?.values?.singleOrNull()?.flow
@@ -416,11 +419,15 @@ object BundleVerifier : ReleaseChecks {
         return null
     }
 
-    /** The flow names only what the bundle carries ([flowConsistent]), with each template known by its surface alone. */
+    /**
+     * The flow names only what the bundle carries ([flowConsistent]), with each template known by its
+     * surface alone, and the release's rules agree with it ([ScreenRules.problem]; release-channel).
+     */
     override fun flows(bundle: VerifiedBundle, surfaces: Map<String, String>): BundleRefusal? {
         val flows = bundle.document.flows.orEmpty()
         if (flows.size > 1) return at(BundleRule.FLOW, "flows")
-        return flows.entries.firstOrNull { (id, entry) -> !flowConsistent(id, entry.flow, bundle.document, bundle.scopes, surfaces) }?.let { at(BundleRule.FLOW, "flows", it.key) }
+        flows.entries.firstOrNull { (id, entry) -> !flowConsistent(id, entry.flow, bundle.document, bundle.scopes, surfaces) }?.let { return at(BundleRule.FLOW, "flows", it.key) }
+        return bundle.document.rules?.let { ScreenRules.problem(it, bundle.flow) }?.let { at(BundleRule.FLOW, "rules", it) }
     }
 
     /**
@@ -511,7 +518,7 @@ object BundleVerifier : ReleaseChecks {
         }
         // screen-availability: a form the flow format has, and never on the root or the signed-out
         // route, which are never off (the compiler's AVAILABILITY_ROUTE).
-        if (flow.routes.values.any { it.availability != null && it.availability !in Availability.FORMS }) return false
+        if (flow.routes.values.any { it.availability != null && it.availability !in ScreenRules.FORMS }) return false
         if (flow.routes.getValue(flow.root).availability != null) return false
         if (flow.signedOut?.let { flow.routes[it]?.availability } != null) return false
         val edges = flow.actions.navigate.edges
@@ -549,29 +556,45 @@ object BundleVerifier : ReleaseChecks {
         EnvelopeValidator.validate(envelopeFor(template, document.requires.protocol), scopes = scopes, flow = flow, actions = actions).accepted
 
     /**
-     * [template] wrapped as the definition the server would send: its two standard messages, its
-     * bindings and fill slots under placeholder references, and one reviewed string per fill. The
-     * bundle check validates it; the gallery tests render it (catalog-base-components).
+     * [template] as [envelopeOf] composes it, under placeholder references and with one reviewed string
+     * per fill slot. The bundle check validates it; the gallery tests render it (catalog-base-components).
      */
-    fun envelopeFor(template: Template, protocol: String = BaseProfile.PROTOCOL, theme: String = BaseProfile.THEME): CompositionEnvelope =
+    fun envelopeFor(template: Template, protocol: String = BaseProfile.PROTOCOL, theme: String = BaseProfile.THEME): CompositionEnvelope {
+        val composed = envelopeOf(template, "ld_" + "0".repeat(16), "sr_" + "0".repeat(20), 1, protocol, theme)
+        val fills = template.fills.map { fill ->
+            buildJsonObject {
+                put("version", protocol)
+                put("updateDataModel", buildJsonObject { put("surfaceId", template.surface); put("path", fill.dataPath); put("value", "Reviewed") })
+            }
+        }
+        return composed.copy(messages = composed.messages + fills)
+    }
+
+    /**
+     * [template] wrapped as a definition (device-composes): its two standard messages, its bindings and
+     * its fill slots, for the sign-in [session] with number [sequence]. A Tier 0 template's fill slots
+     * hold no text: only a composer that writes some fills them.
+     */
+    fun envelopeOf(
+        template: Template,
+        loadId: String,
+        session: String,
+        sequence: Int,
+        protocol: String = BaseProfile.PROTOCOL,
+        theme: String = BaseProfile.THEME,
+    ): CompositionEnvelope =
         CompositionEnvelope(
             envelope = template.requires.envelope,
-            loadId = "ld_" + "0".repeat(16),
-            session = "sr_" + "0".repeat(20),
-            sequence = 1,
-            // native-components: the build's own catalog, as the server names it in a session; a template's
-            // own `requires.catalog` is authoring metadata, never a fit rule.
+            loadId = loadId,
+            session = session,
+            sequence = sequence,
+            // native-components: the build's own catalog; a template's own `requires.catalog` is
+            // authoring metadata, never a fit rule.
             compatibility = CompatibilityDeclaration(protocol, BaseProfile.catalogId, theme, template.requires.state),
             surfaceId = template.surface,
             bindings = template.bindings.map { BindingDescriptor("pb_" + "0".repeat(22), it.field, it.dataPath, it.type, it.required) },
             fills = template.fills,
-            messages = messagesFor(template, protocol) +
-                template.fills.map { fill ->
-                    buildJsonObject {
-                        put("version", protocol)
-                        put("updateDataModel", buildJsonObject { put("surfaceId", template.surface); put("path", fill.dataPath); put("value", "Reviewed") })
-                    }
-                },
+            messages = messagesFor(template, protocol),
         )
 
     /** The two standard A2UI messages a Tier 0 template renders as, with no value in them. */

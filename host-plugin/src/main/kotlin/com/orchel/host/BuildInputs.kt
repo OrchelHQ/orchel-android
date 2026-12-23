@@ -18,7 +18,8 @@ data class BuildInputs(
     val versionName: String,
     val versionCode: Int,
     val environment: String,
-    val appOrigin: String,
+    /** The app's own backend; null for an app that has none. */
+    val appOrigin: String?,
     val registryOrigin: String,
     val applicationId: String,
     val signing: Signing?,
@@ -31,14 +32,14 @@ data class BuildInputs(
         linkedMapOf(
             "schema" to BUILD_INFO_SCHEMA,
             "environment" to environment,
-            "origins" to linkedMapOf("app" to appOrigin, "registry" to registryOrigin),
+            "origins" to listOfNotNull(appOrigin?.let { "app" to it }, "registry" to registryOrigin).toMap(),
         ),
     )
 
     /** The origins a release build refuses: plain `http`, named by their field. */
     fun insecureOrigins(): List<String> =
         listOf("origins.app" to appOrigin, "origins.registry" to registryOrigin)
-            .filter { (_, origin) -> origin.startsWith("http://") }
+            .filter { (_, origin) -> origin?.startsWith("http://") == true }
             .map { (field, origin) -> "$field is $origin, and a release build takes only https" }
 
     companion object {
@@ -103,7 +104,7 @@ data class BuildInputs(
             val environment = string(top, "environment", "environment", ENVIRONMENT)
             val origins = obj(top["origins"] ?: fail("origins is missing"), "origins")
             only(origins, "origins", "app", "registry")
-            val app = string(origins, "app", "origins.app", ORIGIN)
+            val app = if ("app" in origins.keys) string(origins, "app", "origins.app", ORIGIN) else null
             val registry = string(origins, "registry", "origins.registry", ORIGIN)
 
             val android = obj(top["android"] ?: fail("there is no android section, which an Android build needs"), "android")

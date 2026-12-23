@@ -20,7 +20,7 @@ import kotlinx.serialization.json.put
 
 /**
  * The fixed-origin client of `<origin>/v1/auth/` (backend-sign-in) over a platform's [HttpExchange],
- * under the trust-zone transport's rules: no redirect, a deadline, a body read up to [RESPONSE_BYTES]
+ * under the app transport's rules: no redirect, a deadline, a body read up to [RESPONSE_BYTES]
  * and refused as a unit above it, and no other destination. A request is never sent twice by itself:
  * a code and a nonce are used once. [egress] holds destinations and paths, which carry no value. The
  * JVM's `AccountClient` is this over OkHttp; iOS's shell uses it over Swift's stack.
@@ -34,7 +34,7 @@ class HttpAccountClient(
     val egress: EgressLedger = EgressLedger(),
 ) : AccountRoutes {
 
-    private val base = "${origin.scheme}://${if (':' in origin.host) "[${origin.host}]" else origin.host}:${origin.port}"
+    private val base = origin.originText
 
     override suspend fun methods() = call(get("methods"), MethodsBody.serializer()) { AccountMethods(it.methods, it.guest) }
 

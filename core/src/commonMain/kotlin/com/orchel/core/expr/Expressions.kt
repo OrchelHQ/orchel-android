@@ -33,7 +33,7 @@ object Expressions {
     const val MAX_STRING_LENGTH = 4096
     const val MAX_COMPUTED_PATHS = 16
 
-    /** Refusal codes, shared with the fixture service's checks and the project service. */
+    /** Refusal codes, shared with the platform's checks and the project service. */
     const val EXPRESSION_BOUND = "EXPRESSION_BOUND"
     const val FUNCTION_UNKNOWN = "FUNCTION_UNKNOWN"
     const val FUNCTION_ARGS = "FUNCTION_ARGS"

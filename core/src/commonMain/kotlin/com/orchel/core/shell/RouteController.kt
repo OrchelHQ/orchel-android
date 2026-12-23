@@ -1,5 +1,6 @@
 package com.orchel.core.shell
 
+import com.orchel.core.account.Person
 import com.orchel.core.diagnostics.AppEvent
 import com.orchel.core.diagnostics.DiagnosticsSink
 import com.orchel.core.hydration.HydrationOutcome
@@ -11,8 +12,6 @@ import com.orchel.core.protocol.CompositionEnvelope
 import com.orchel.core.protocol.NavigationHandle
 import com.orchel.core.state.StateEngine
 import com.orchel.core.state.WriteResult
-import com.orchel.core.transport.FailureCode
-import com.orchel.core.transport.Session
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -21,27 +20,20 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-
-/** What the shell did with an entry whose load was refused `ROUTE_OFF` (screen-availability). */
-enum class RouteOff {
-    /** An `onWhen` route: the entry was popped, and its controller disposed. */
-    POPPED,
-    /** An `offWhen` route: the entry stays, as [RouteStatus.Unavailable]. */
-    UNAVAILABLE,
-    /** The signed flow gives the route no rule: an ordinary refused load. */
-    UNJUDGED,
-}
+import kotlinx.serialization.json.JsonNull
 
 /**
  * The controller of one entry above the root of the back stack (generic-shell; FR-K-07), whatever
  * its route: it runs in a child of the shell's scope that [dispose] cancels when the entry is popped
- * or the session ends, so its pending load is cancelled with it. Every load's result is re-checked
- * after every await in case cancelled work completes late, so a result for a popped surface, an ended
- * session or a load since replaced is never committed anywhere.
+ * or the person changes, so its pending load is cancelled with it. Every load's result is re-checked
+ * after every await in case cancelled work completes late, so a result for a popped surface, somebody
+ * else or a load since replaced is never committed anywhere.
  *
- * It composes the route's [surfaceId] by its [handle], or without one when the route takes none,
- * through the same pipeline as the root, and commits what the definition's bindings resolved into
- * its entry's surface scope ([SurfaceWrites]), then into the renderer.
+ * It loads the route's [surfaceId] by its [handle], or without one when the route takes none, through
+ * the same pipeline as the root: the layout is drawn at once ([visible]), with nothing in the places its
+ * data goes, and what the backend answered is committed into its entry's surface scope
+ * ([SurfaceWrites]), then into the renderer. A load that is not answered leaves the layout with a
+ * message and [retry] (device-composes).
  *
  * Once committed, it loads again only by [reload] (refresh-after-action): [status] stays
  * [RouteStatus.Ready] and the surface stays on screen until the new load commits in place, and a
@@ -52,7 +44,7 @@ class RouteController internal constructor(
     private val sink: SurfaceSink,
     private val engine: StateEngine,
     private val diagnostics: DiagnosticsSink,
-    private val session: Session,
+    private val person: Person,
     /** The surface the entry's route composes, from the flow. */
     val surfaceId: String,
     /** The handle the entry was opened with; null for a route that takes none. */
@@ -61,24 +53,23 @@ class RouteController internal constructor(
     val entry: String,
     /** The shell's scope: this controller's work runs in a child of it, on the same thread. */
     parent: CoroutineScope,
-    private val newId: () -> String,
-    /** Sequence of the last definition the session applied, and the report of a newer one. */
+    /** Sequence of the last definition applied for the person, and the report of a newer one. */
     private val lastSequence: () -> Int,
     private val onApplied: (Int) -> Unit,
-    /** Whether this entry is still on top, in the session it was pushed in. */
+    /** Whether this entry may still take what it asked for, for the person it was pushed for. */
     private val isLive: () -> Boolean,
-    private val onSessionLost: () -> Unit,
+    private val onSignInLost: () -> Unit,
+    /** The layout is drawn and its data is being asked for: the session's values and the drafts go into it. */
+    private val onLayout: (CommittedLoad) -> Unit = {},
     /** The committed load and the one it replaced, for the shell to hydrate the session's values, the overlays and the drafts into. */
     private val onCommitted: (load: CommittedLoad, replaced: CommittedLoad?) -> Unit = { _, _ -> },
     /** A reload ended without a commit. */
     private val onReloadFailed: () -> Unit = {},
-    /** False for a route that is off when the entry is pushed (screen-availability): it is [RouteStatus.Unavailable] and no load is asked. */
+    /** False for a route that is off when the entry is pushed (screen-availability): it is [RouteStatus.Unavailable] and nothing is loaded. */
     available: Boolean = true,
-    /** A load was refused `ROUTE_OFF` (screen-availability): what the shell did with the entry. */
-    private val onRouteOff: () -> RouteOff = { RouteOff.UNJUDGED },
     /**
      * The components the route's screen lacks on this build (native-components, D5), or null when it is
-     * drawable: then it is [RouteStatus.UpdateRequired] and no load is asked.
+     * drawable: then it is [RouteStatus.UpdateRequired] and nothing is loaded.
      */
     updateRequired: List<String>? = null,
 ) {
@@ -98,6 +89,11 @@ class RouteController internal constructor(
     )
     val status: StateFlow<RouteStatus> = _status.asStateFlow()
 
+    private val _visible = MutableStateFlow(false)
+
+    /** Whether the surface is in the renderer: its layout alone while its data is on its way or could not be had, or whole. */
+    val visible: StateFlow<Boolean> = _visible.asStateFlow()
+
     private val _reloading = MutableStateFlow(false)
 
     /** True while the committed surface on screen is being loaded again. */
@@ -106,6 +102,12 @@ class RouteController internal constructor(
     /** The committed load; null until one is committed. */
     var committed: CommittedLoad? = null
         private set
+
+    /** The layout drawn before its first load was committed; it names no load of the backend's. */
+    private var layout: CommittedLoad? = null
+
+    /** What is on screen: the committed load, or the layout alone. */
+    val drawn: CommittedLoad? get() = committed ?: layout
 
     /** The committed load's id, which a handle or an action from this surface names. */
     val loadId: String? get() = committed?.loadId
@@ -129,30 +131,41 @@ class RouteController internal constructor(
         load()
     }
 
+    /** The route is off from now on (screen-availability): what was drawn leaves the renderer, and nothing loads again until [turnOn]. */
+    fun turnOff() {
+        if (_status.value == RouteStatus.Unavailable) return
+        loadSeq++
+        loadJob?.cancel()
+        if (drawn != null) sink.clear(surfaceId)
+        committed = null
+        layout = null
+        _visible.value = false
+        _reloading.value = false
+        _status.value = RouteStatus.Unavailable
+    }
+
+    /** The route is on again: an entry that was off loads as if it had just been opened. */
+    fun turnOn() {
+        if (_status.value == RouteStatus.Unavailable) load()
+    }
+
     private fun load() {
         val mySeq = ++loadSeq
         val isCurrent = { mySeq == loadSeq && isLive() }
         if (committed == null) _status.value = RouteStatus.Loading
         loadJob?.cancel()
         loadJob = scope.launch {
-            val outcome = loader.loadSurface(session, surfaceId, handle, null, newId(), lastSequence(), isCurrent)
+            val outcome = loader.loadSurface(person, surfaceId, handle, lastSequence, isCurrent, onLayout = ::present)
             if (mySeq != loadSeq) return@launch
             if (!isLive()) return@launch reloadEnded()
             when (outcome) {
                 LoadOutcome.Superseded -> reloadEnded()
                 is LoadOutcome.TransportFailed -> when {
-                    outcome.sessionLost -> onSessionLost()
-                    // The route's screen is off (screen-availability): the shell popped the entry, or it stays as unavailable.
-                    outcome.code == FailureCode.ROUTE_OFF -> when (onRouteOff()) {
-                        RouteOff.POPPED -> Unit
-                        RouteOff.UNAVAILABLE -> unavailable()
-                        RouteOff.UNJUDGED -> refused(RouteStatus.Unsupported(outcome.code.name), outcome.code.name)
-                    }
-                    // The trust zone refused the handle, or this build cannot run the surface: retrying fails the same way.
-                    outcome.code == FailureCode.HANDLE_INVALID || outcome.code == FailureCode.INCOMPATIBLE ->
-                        refused(RouteStatus.Unsupported(outcome.code.name), outcome.code.name)
+                    outcome.signInLost -> onSignInLost()
+                    outcome.permanent -> refused(RouteStatus.Unsupported(outcome.code.name), outcome.code.name)
                     else -> refused(RouteStatus.Failure(outcome.code.name), outcome.code.name)
                 }
+                is LoadOutcome.NotComposed -> refused(RouteStatus.Unsupported(outcome.code), outcome.code)
                 is LoadOutcome.Rejected -> refused(RouteStatus.Unsupported(outcome.finding.name), outcome.finding.name)
                 is LoadOutcome.Denied -> refused(RouteStatus.Unsupported(outcome.code), outcome.code)
                 is LoadOutcome.Committed -> commit(outcome.envelope, outcome.hydrated)
@@ -160,7 +173,7 @@ class RouteController internal constructor(
         }
     }
 
-    /** A first load has only its status page to show; a reload keeps the surface that is on screen. */
+    /** A first load keeps its layout, if it got that far, with its status; a reload keeps the surface that is on screen. */
     private fun refused(status: RouteStatus, code: String) {
         if (committed == null) {
             _status.value = status
@@ -170,18 +183,34 @@ class RouteController internal constructor(
         }
     }
 
-    /** The route is off from now on: what was committed leaves the renderer, and nothing loads again. */
-    private fun unavailable() {
-        if (committed != null) sink.clear(surfaceId)
-        committed = null
-        _reloading.value = false
-        _status.value = RouteStatus.Unavailable
-    }
-
     private fun reloadEnded() {
         if (committed == null) return
         _reloading.value = false
         onReloadFailed()
+    }
+
+    /** The layout goes on screen while its data is asked for, unless something is there already. */
+    private fun present(envelope: CompositionEnvelope) {
+        if (committed != null) return
+        val next = CommittedLoad.of(envelope)
+        draw(envelope, next)
+        layout = next
+        for ((path, value) in SurfaceWrites.empty(envelope)) sink.hydrate(surfaceId, path, value)
+        _visible.value = true
+        onLayout(next)
+    }
+
+    /** [envelope]'s definition in the renderer: opened, replaced in place, or left alone when it is what is drawn. */
+    private fun draw(envelope: CompositionEnvelope, next: CommittedLoad) {
+        val shown = drawn
+        when {
+            shown == null -> {
+                sink.clear(envelope.surfaceId)
+                sink.present(envelope.messages)
+            }
+            committed == null && shown.components == next.components -> Unit
+            else -> sink.replace(envelope.surfaceId, envelope.messages)
+        }
     }
 
     private fun commit(envelope: CompositionEnvelope, hydrated: HydrationOutcome.Hydrated) {
@@ -190,18 +219,16 @@ class RouteController internal constructor(
         if (written !is WriteResult.Committed) return refused(RouteStatus.Unsupported(Hydrator.VALUE_SHAPE), Hydrator.VALUE_SHAPE)
         onApplied(envelope.sequence)
         val replaced = committed
-        if (replaced == null) {
-            sink.clear(envelope.surfaceId)
-            sink.present(envelope.messages)
-        } else {
-            sink.replace(envelope.surfaceId, envelope.messages)
-        }
+        val load = CommittedLoad.of(envelope)
+        draw(envelope, load)
+        if (layout != null) for (path in SurfaceWrites.missing(envelope, hydrated)) sink.hydrate(envelope.surfaceId, path, JsonNull)
         for (path in SurfaceWrites.paths(hydrated)) {
             written.state.read(path)?.let { sink.hydrate(envelope.surfaceId, path, it) }
         }
         for ((path, value) in written.state.computedValues()) sink.hydrate(envelope.surfaceId, path, value)
-        val load = CommittedLoad.of(envelope)
         committed = load
+        layout = null
+        _visible.value = true
         _reloading.value = false
         onCommitted(load, replaced)
         diagnostics.emit(AppEvent.SURFACE_COMMITTED, loadId = envelope.loadId)

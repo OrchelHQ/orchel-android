@@ -44,11 +44,12 @@ class AccountSession(
     /** Where renewals and goodbyes run: longer than the request that asked. */
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     private val io: CoroutineDispatcher = IoDispatcher,
-) : AccessSource {
+) : PeopleSource {
     override val origin: AccountOrigin get() = routes.origin
+    override val accounts: AccountSession get() = this
 
     private val _state = MutableStateFlow<AccountState>(AccountState.Unknown)
-    val state: StateFlow<AccountState> = _state.asStateFlow()
+    override val state: StateFlow<AccountState> = _state.asStateFlow()
 
     private class Held(val token: DeviceToken, val subject: String, val guest: Boolean)
     private class Live(val credential: Credential, val until: Duration)
@@ -70,7 +71,7 @@ class AccountSession(
     }
 
     /** The state once it is known. */
-    suspend fun known(): AccountState {
+    override suspend fun known(): AccountState {
         restored.await()
         return state.first { it != AccountState.Unknown }
     }
@@ -85,18 +86,19 @@ class AccountSession(
 
     // -- credentials ------------------------------------------------------------------------------
 
-    override suspend fun access(subject: String): Access {
+    override suspend fun access(subject: String?): Access {
         restored.await()
+        if (subject == null) return Access.SignedOut
         val (current, fresh) = lock.withLock {
             val held = held
             if (held == null || held.subject != subject) return Access.SignedOut
             val live = live
             live to (live != null && live.until - now() > RENEW_BEFORE)
         }
-        if (current != null && fresh) return Access.Granted(current.credential)
+        if (current != null && fresh) return Access.Granted(current.credential, subject)
         val renewed = granted(subject, renew())
         // Not renewed, but not expired either: the trust zone decides.
-        if (renewed is Access.Unavailable && current != null && current.until > now()) return Access.Granted(current.credential)
+        if (renewed is Access.Unavailable && current != null && current.until > now()) return Access.Granted(current.credential, subject)
         return renewed
     }
 
@@ -105,7 +107,7 @@ class AccountSession(
         lock.withLock {
             if (held?.subject != subject) return Access.SignedOut
             // Another request has renewed it since this one was sent.
-            live?.let { if (it.credential !== refused && it.until > now()) return Access.Granted(it.credential) }
+            live?.let { if (it.credential !== refused && it.until > now()) return Access.Granted(it.credential, subject) }
         }
         return granted(subject, renew(refused))
     }
@@ -120,7 +122,7 @@ class AccountSession(
         is Renewed.Unavailable -> Access.Unavailable(renewed.code)
         Renewed.Ended -> Access.SignedOut
         is Renewed.Ok -> lock.withLock {
-            if (renewed.generation == generation && held?.subject == subject) Access.Granted(renewed.credential) else Access.SignedOut
+            if (renewed.generation == generation && held?.subject == subject) Access.Granted(renewed.credential, subject) else Access.SignedOut
         }
     }
 
@@ -236,7 +238,7 @@ class AccountSession(
     // -- leaving ----------------------------------------------------------------------------------
 
     /** Signs out here at once, and tells the service without waiting for it. */
-    suspend fun signOut() {
+    override suspend fun signOut() {
         restored.await()
         val (token, gen) = lock.withLock { held?.token to forget() }
         token?.let(::leave)

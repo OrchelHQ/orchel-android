@@ -3,6 +3,9 @@ package com.orchel.core.shell
 import com.orchel.core.account.AccountEvents
 import com.orchel.core.account.AccountRequest
 import com.orchel.core.account.AccountState
+import com.orchel.core.account.PeopleSource
+import com.orchel.core.account.Person
+import com.orchel.core.account.ProviderSignIn
 import com.orchel.core.plugin.DeviceEvents
 import com.orchel.core.plugin.DeviceRequests
 import com.orchel.core.plugin.ShellPlugins
@@ -18,8 +21,8 @@ import com.orchel.core.action.DeclaredAfter
 import com.orchel.core.action.ItemOverlay
 import com.orchel.core.action.LoadList
 import com.orchel.core.bundle.BundleManager
-import com.orchel.core.bundle.BundleVerifier
 import com.orchel.core.bundle.SyncOutcome
+import com.orchel.core.channel.ChannelOutcome
 import com.orchel.core.diagnostics.AppEvent
 import com.orchel.core.diagnostics.DevelopmentCheckpoints
 import com.orchel.core.diagnostics.DevelopmentStage
@@ -27,19 +30,22 @@ import com.orchel.core.diagnostics.DiagnosticsSink
 import com.orchel.core.expr.Expressions
 import com.orchel.core.expr.LocalActions
 import com.orchel.core.expr.Visibility
-import com.orchel.core.flow.Availability
 import com.orchel.core.flow.BackStack
 import com.orchel.core.flow.Navigator
 import com.orchel.core.flow.Panes
+import com.orchel.core.flow.ScreenRules
 import com.orchel.core.hydration.Hydrator
 import com.orchel.core.load.LoadOutcome
+import com.orchel.core.load.ReleaseComposer
+import com.orchel.core.load.SurfaceComposer
 import com.orchel.core.load.SurfaceLoader
 import com.orchel.core.load.SurfaceWrites
 import com.orchel.core.pack.ResolvedPack
 import com.orchel.core.profile.BaseProfile
 import com.orchel.core.profile.Finding
 import com.orchel.core.profile.ValueType
-import com.orchel.core.protocol.BindingType
+import com.orchel.core.protocol.BundleRef
+import com.orchel.core.protocol.CompositionEnvelope
 import com.orchel.core.protocol.FlowDocument
 import com.orchel.core.protocol.FlowRoute
 import com.orchel.core.protocol.NavigationHandle
@@ -57,19 +63,9 @@ import com.orchel.core.state.WindowSize
 import com.orchel.core.state.Write
 import com.orchel.core.state.WriteResult
 import com.orchel.core.state.Writer
-import com.orchel.core.transport.ActionClient
-import com.orchel.core.transport.BindingResolver
-import com.orchel.core.transport.CompositionClient
+import com.orchel.core.transport.AppBackend
 import com.orchel.core.transport.FailureCode
-import com.orchel.core.transport.Fetched
-import com.orchel.core.transport.FindingReporter
-import com.orchel.core.transport.SavedSession
-import com.orchel.core.transport.Session
-import com.orchel.core.transport.SessionProvider
-import kotlin.math.min
 import kotlin.time.Duration
-import kotlin.time.Duration.Companion.days
-import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -88,7 +84,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 /**
- * The SDK's host of one flow (generic-shell; FR-T-03, FR-K-07): owner of session generation, load
+ * The SDK's host of one flow (generic-shell; FR-T-03, FR-K-07): owner of whom it is open for, load
  * identity, the device scopes, the bounded back stack, the declared actions' queue and restoration.
  * The active flow artifact decides everything route-shaped: the root, the surface each route
  * composes, its handle and the edges between routes; the bundle's declarations decide what an action
@@ -98,6 +94,13 @@ import kotlinx.serialization.json.JsonPrimitive
  * The platform drives it through a thin layer: Android's `FlowShell` view model, iOS's `FlowShell`
  * through `ShellBridge`. What it draws goes to the renderer as a [SurfaceSink]; everything runs on
  * [scope], the platform's main thread, so a renderer's callback re-enters it synchronously, in order.
+ *
+ * A screen (device-composes) is composed on the phone from the release it holds and drawn at once;
+ * only one that has data asks the app's backend, once ([SurfaceLoader]). While that answer is on its
+ * way, or when it does not come, the layout stays with a message and retry. The first screen waits for
+ * nothing on a network: the channel, the wake of the backend and the credential go out beside it
+ * ([AppWatch]), and only when the channel gives this install another release does the root's data wait
+ * for it, for at most [BUNDLE_WAIT].
  *
  * The root is the stack's bottom entry and this controller makes its loads; every pushed route
  * has its own [RouteController]. The root is the flow's root until a declared action's `after.replace`
@@ -121,29 +124,26 @@ import kotlinx.serialization.json.JsonPrimitive
  * so a parent stays as it is until it is uncovered. While a surface on screen reloads it stays there,
  * and an action or a navigate tapped on it is ignored, as what it names may already be superseded.
  *
- * Across process death (persistence-and-restoration) the live session, the stack's routes and
+ * Across process death (persistence-and-restoration) whose the stack is, its routes and
  * handles and each surface's drafts and presentation are kept in [saved], the platform's saved
- * state, and nowhere else. Restoring loads every surface again by its handle, the ones above the
+ * state, and nowhere else: nothing that proves who they are, and nothing for anybody else. Restoring loads every surface again by its handle, the ones above the
  * root first, and never invokes an action: pending invocations and undo offers are not kept.
  *
- * A route may be off (screen-availability): the signed flow carries the form of its screen's rule,
- * the server answers at session open with the routes that are off, and the bundle manager keeps that
- * answer beside the releases ([Availability]). An `onWhen` route that is off is never navigated to
- * (`FLOW_ROUTE_OFF`) and the controls that lead to it are not drawn ([hiddenRoutes]); an `offWhen`
- * route that is off takes its place on the stack as [RouteStatus.Unavailable], with no load. A load
- * refused `ROUTE_OFF` turns its route off from then on. Only an answer turns a route on.
+ * A route may be off (screen-availability): the release's signed rules say when, and the bundle manager
+ * judges them on the phone by the channel it holds ([ScreenRules]). An `onWhen` route that is off is
+ * never navigated to (`FLOW_ROUTE_OFF`) and the controls that lead to it are not drawn
+ * ([hiddenRoutes]); an `offWhen` route that is off takes its place on the stack as
+ * [RouteStatus.Unavailable], with no load. Every channel heard, and every release adopted, judges the
+ * stack again.
  *
- * With [accounts] (backend-sign-in) the person's own sign-in decides the session: the shell opens one
- * for whoever [AccountState] says is signed in, replaces the whole stack when that changes, and ends
- * it, with every surface and what is saved, when nobody is. The credential renews underneath, so such
- * a session has no lifetime of its own here, and what is saved of it holds no token.
+ * [people] decides whom the shell is open for ([Person]; backend-sign-in): it shows the flow's root for
+ * whoever [AccountState] says is signed in, and for nobody the flow's signed-out route, or the root when
+ * the flow names none or the app makes its guests silently. A change of it replaces the whole stack and
+ * what is saved; only the guest made silently for nobody goes on with what nobody had open.
  */
 class FlowController(
-    private val sessions: SessionProvider,
-    private val compositions: CompositionClient,
-    private val resolver: BindingResolver,
-    private val reporter: FindingReporter,
-    actionClient: ActionClient,
+    /** The app's backend; the transport answers `NO_BACKEND` for an app that has none. */
+    backend: AppBackend,
     private val bundles: BundleManager,
     /** Every event and checkpoint; a platform may wrap its sink first (Android's development trace). */
     val diagnostics: DiagnosticsSink,
@@ -157,30 +157,32 @@ class FlowController(
     private val scope: CoroutineScope,
     /** The platform's saved state: what comes back after process death, on the device only. */
     private val saved: SavedStateStore = SavedStateStore.Memory(),
-    /** Waits out a session's local lifetime; a test can substitute a timer it fires itself. */
-    private val expiryTimer: suspend (Duration) -> Unit = { delay(it) },
+    /** Waits until the channel is due again; a test gives one it ends itself. */
+    wait: suspend (Duration) -> Unit = { delay(it) },
     /**
-     * The clock the session's deadline is kept on. A device gives one that keeps counting in deep sleep
-     * (Android's elapsed realtime, iOS's continuous time); the timer above does not (the main
-     * dispatcher delays on uptime), so it can fire late.
+     * The clock the time since the last channel, and the time away, are measured on. A device gives one
+     * that keeps counting in deep sleep (Android's elapsed realtime, iOS's continuous time).
      */
-    private val now: () -> Duration,
-    /** The host's request option for the root's composition until it selects another; see [selectScenario]. */
-    scenario: String? = null,
+    now: () -> Duration,
     /** The style pack to draw with before any bundle or a bundle with none is active: the fallback (style-packs). */
     private val fallbackPack: ResolvedPack,
     /** Told once when an activated bundle changes the theme, with the pack now in effect (FR-K-18); not for the bundle the app starts from. */
     private val onThemeChanged: (ResolvedPack) -> Unit = {},
-    /** The app's accounts, when it has them; the transport is given the same session. */
-    private val accounts: ShellAccounts? = null,
+    /**
+     * Where the app's people come from; the transport is given the same one. Null for an app that signs
+     * nobody in, whose screens then ask for no data of anybody's.
+     */
+    private val people: PeopleSource? = null,
+    /** The Google sheet, from the optional `account-google` module; null where the app has none. */
+    google: ProviderSignIn? = null,
     /** The device capabilities the host installed (device-capabilities); none by default, so a device event answers `unavailable`. */
     private val plugins: ShellPlugins = ShellPlugins(),
-    /** A new request id for each load; unique per call. */
-    private val newId: () -> String,
+    /** Where definitions come from: the release the phone holds. */
+    composer: SurfaceComposer = ReleaseComposer(bundles),
     /** The root's scroll container, as the platform holds it. */
     private val rootScroll: RootScroll = RootScroll.Memory(),
 ) {
-    private val _state = MutableStateFlow(ShellUiState(scenario = scenario))
+    private val _state = MutableStateFlow(ShellUiState())
     val state: StateFlow<ShellUiState> = _state.asStateFlow()
 
     /**
@@ -208,10 +210,15 @@ class FlowController(
     /** The form under which [route] is off now, or null when it is on. */
     private fun offForm(route: String): String? = bundles.offForm(route)
 
-    /** The kept answer, the active flow or the active version changed: the hidden routes follow, and the answer is written. */
-    private fun availabilityChanged(write: Boolean = true) {
-        _hiddenRoutes.value = bundles.offRoutes().filterValues { it == Availability.ON_WHEN }.keys
-        if (write) scope.launch { bundles.keepAvailability() }
+    private val _minimumAppVersion = MutableStateFlow<Long?>(null)
+
+    /** The oldest store build the environment still serves, as the last good channel says; null when it asks for none (store-release). */
+    val minimumAppVersion: StateFlow<Long?> = _minimumAppVersion.asStateFlow()
+
+    /** Another channel or another release: which routes have no way in, and the oldest build served. */
+    private fun availabilityChanged() {
+        _hiddenRoutes.value = bundles.offRoutes().filterValues { it == ScreenRules.ON_WHEN }.keys
+        _minimumAppVersion.value = bundles.minimumAppVersion()
     }
 
     /** A navigate, switch, replace or declared `after` to a route that is off: nothing is pushed and nothing is requested. */
@@ -229,10 +236,7 @@ class FlowController(
     val engine = StateEngine(bundles.activeScopes())
 
     /** The bundle's declared actions: applied at once, sent in order, offered undo as declared. */
-    val actions = ActionQueue(
-        actionClient, { sessions.session.value }, scope, { engine.scopes.ofKind(ScopeKind.SESSION) }, this.diagnostics,
-        onFinding = { session, loadId, code -> reporter.report(session, loadId, code) },
-    )
+    val actions = ActionQueue(backend, { person }, scope, { engine.scopes.ofKind(ScopeKind.SESSION) }, this.diagnostics)
 
     /** What the actions show and offer; the screen draws the undo bar and the notice from it. */
     val actionView: StateFlow<ActionView> get() = actions.view
@@ -249,16 +253,20 @@ class FlowController(
 
     private val _bundleRestored = MutableStateFlow(false)
 
-    /** True once the stored bundle or the host's seed has been verified and adopted: a sign-in advertises it, and the theme draws its pack from the first frame. */
+    /** True once a release the phone holds has been verified and adopted: the theme draws its pack from the first frame. */
     val bundleRestored: StateFlow<Boolean> = _bundleRestored.asStateFlow()
 
-    /** The fetch -> validate -> resolve -> hydrate pipeline lives in core so the privacy suite drives the same code. */
+    /** Compose, validate, draw, ask, hydrate: the one pipeline lives in core so the privacy suite drives the same code. */
     private val loader = SurfaceLoader(
-        compositions, resolver, reporter, this.diagnostics, { engine.scopes }, { bundles.activeFlow() }, { bundles.activeActions() },
+        composer, backend, this.diagnostics, { engine.scopes }, { bundles.activeFlow() }, { bundles.activeActions() },
         drawable = { name -> bundles.activeBundle()?.drawable(name) ?: (name in BaseProfile.components) },
+        onRejected = bundles::reportRefused,
+        onAnswered = { guestTaken = true },
     )
 
-    private val accountRequests = accounts?.let { AccountRequests(it, scope, this.diagnostics) }
+    private val accountRequests = people?.accounts?.let { AccountRequests(it, google, scope, this.diagnostics) }
+
+    private val watch = AppWatch(scope, now, wait, readChannel = ::hearChannel, wake = backend::wake)
 
     /** The device events of the surfaces on the stack; what a plugin answers is shown on its entry while that entry is drawn. */
     private val devices = DeviceRequests(plugins, scope, engine) { entry, path, value ->
@@ -266,18 +274,33 @@ class FlowController(
     }
 
     init {
-        // The build's plugins are what the transport and the bundle check advertise (device-capabilities).
+        // The build's plugins are what a release's requirements are judged against (device-capabilities).
         BaseProfile.installPlugins(plugins.installed.keys)
     }
 
     /** What the built-in account requests show; for an app without accounts, nobody. */
     val account: StateFlow<AccountView> = accountRequests?.view ?: MutableStateFlow(AccountView())
 
-    /** The sign-in ([AccountState.Present.number]) the session is for; null while it is for none. */
-    private var followed: Int? = null
+    /** Whom the shell is open for: nobody until [PeopleSource.known] says. Another sign-in is another one, the same account's too. */
+    private var person = Person(null)
 
-    /** The installed template shown while nobody is signed in; its inputs and account events are live. */
-    private var signedOutTemplate: CommittedLoad? = null
+    /** The sign-in [person] is for; null while they are nobody. */
+    private var followed: AccountState.Present? = null
+
+    /**
+     * Whether the app's service has ever taken the guest who is here: one kept from an earlier run was
+     * made and used then, and one made in this run once a load was answered for them.
+     */
+    private var guestTaken = false
+
+    /** Whether a silent guest the service ended was replaced since the app started: it is done by itself once. */
+    private var guestReplaced = false
+
+    /** The person asked to be signed out of a source of people that has no accounts. */
+    private var leaving = false
+
+    /** Whether the session's values were asked for since [person] signed in: only a screen that reads one asks, once. */
+    private var sessionValuesRead = false
 
     private val stack = BackStack<StackEntry>()
     private val _entries = MutableStateFlow<List<StackEntry>>(emptyList())
@@ -312,35 +335,35 @@ class FlowController(
     private var holdArrange = false
 
     private var entrySeq = 0
-    /** The root's committed load, which navigation handles point into; null before one and for the fallback. */
+    /** The root's committed load, which navigation handles point into; null before one. */
     private var rootLoad: CommittedLoad? = null
+
+    /** The root's layout, drawn before its first load was committed. */
+    private var rootLayout: CommittedLoad? = null
+
+    /** The root's surface in the renderer, whole or its layout alone. */
+    private var rootDrawn: String? = null
+
+    /** The release the root was last composed from. */
+    private var rootRelease: BundleRef? = null
 
     private var generation = 0
     private var loadSeq = 0
     private var loadJob: Job? = null
-    private var signInJob: Job? = null
     private var restoreJob: Job? = null
     /** A stale entry on top waits for the action queue to go idle; see [catchUp]. */
     private var reloadHeld = false
-    private var expiryJob: Job? = null
-    private var expiresAt: Duration? = null
-    private var committedSurfaceId: String? = null
-    /** Sequence of the last definition committed in this session; a definition not newer is stale. */
+    /** Sequence of the last definition committed for [person]; a definition not newer is stale. */
     private var lastSequence = 0
-    /** Who last asked to sign in, so a retry after a refused session can ask again. */
-    private var lastSubject: String? = null
-    /** True while the installed template, not a served root, is on screen. */
-    private var fallbackShown = false
+
+    /** The first screen, or what was restored, has been asked for. */
+    private var opened = false
+
+    /** Runs while the root's data waits for the release the channel gives this install. */
+    private var arriving: Job? = null
 
     /** The flow that decides the stack: the active bundle's, or none. */
     private val flow: FlowDocument? get() = bundles.activeFlow()
-
-    /**
-     * The surface the root composes: the stack's first entry's route (tab-routes: an `after.replace`
-     * may have made another route the root), or the flow's root before there is one; null while no
-     * bundle is active.
-     */
-    private val rootSurface: String? get() = flow?.let { f -> f.routes[stack.root?.route?.takeIf { it in f.routes } ?: f.root]?.surface }
 
     /** The route of the stack's first entry, or the flow's root before there is one. */
     private val rootRoute: String? get() = stack.root?.route ?: flow?.root
@@ -348,105 +371,141 @@ class FlowController(
     private var started = false
 
     /**
-     * Starts the shell, once: verifies the stored bundle and restores what was saved, then follows the
-     * action queue and the account. The platform calls it right after construction (Android in its
-     * view model's `init`), on [scope]'s thread.
+     * Starts the shell, once: verifies the release the phone holds, then shows whoever the device keeps
+     * signed in what they had open, or the first screen. The channel, the wake and the credential go out
+     * beside it. The platform calls it right after construction (Android in its view model's `init`),
+     * on [scope]'s thread.
      */
     fun start() {
         if (started) return
         started = true
-        // The bundle on disk is verified again before anything trusts it (hot-bundle-delivery);
+        // The release on disk is verified again before anything trusts it (hot-bundle-delivery);
         // saved state is read against its scopes and flow, and written only once it has been read.
         scope.launch {
-            val startGeneration = generation
             bundles.restore()
             adoptBundle(announce = false)
             _bundleRestored.value = true
-            if (accounts != null) return@launch restoreAccount(accounts, startGeneration)
-            // Ending the session cancels a restore still waiting on a surface; saving starts after either.
-            restoreJob = launch { restoreSaved(startGeneration) }
-            restoreJob?.join()
-            restoreJob = null
+            watch.start()
+            open(people?.known() ?: AccountState.SignedOut)
             combine(engine.snapshot, _entries) { _, _ -> }.collect { saveStack() }
         }
         scope.launch { actions.view.collect(::onActionsChanged) }
         if (accountRequests != null) scope.launch { accountRequests.view.collect { showAccount() } }
     }
 
-    /** The host's request option for the root's composition, kept across process death; it is not part of the session. */
-    fun selectScenario(scenario: String?) {
-        _state.update { it.copy(scenario = scenario) }
-        saved.putString(SAVED_SCENARIO, scenario)
-    }
-
-    /** Opens a session for [subject] through the client's own sign-in ([SessionProvider]). */
-    fun signIn(subject: String) {
-        // A new identity invalidates the generation: nothing from the previous person may survive,
-        // including the local filter, a load still in flight and a sign-in still in flight.
-        endSession()
-        lastSubject = subject
-        val myGeneration = generation
-        _state.update { ShellUiState(scenario = it.scenario, bundle = it.bundle, status = ShellStatus.Loading) }
-        signInJob = scope.launch {
-            _bundleRestored.first { it }
-            val advertised = bundles.activeRef()
-            val result = sessions.signIn(subject, advertised, bundles.activeTheme())
-            if (myGeneration != generation) {
-                // Superseded while in flight. Cancellation normally stops it before the transport
-                // stores the session; if it did not, fail closed rather than keep a stale identity.
-                sessions.signOut()
-                return@launch
-            }
-            when (result) {
-                is Fetched.Ok -> {
-                    diagnostics.emit(AppEvent.SESSION_SIGNED_IN)
-                    _state.update { it.copy(subject = subject, contract = contractLine(result.value), status = ShellStatus.Loading) }
-                    engine.write(StateEngine.Target.Session, Writer.HOST, SESSION_SUBJECT, JsonPrimitive(subject))
-                    scheduleLocalExpiry(result.value)
-                    saveSession(result.value)
-                    // The server's answer about which routes are off, for the release it composes from:
-                    // the one advertised, or with none the one it named (screen-availability).
-                    val contract = result.value.contract
-                    bundles.heardAvailability(contract, advertised?.version ?: contract.bundle?.version)
-                    availabilityChanged()
-                    actions.refresh()
-                    syncBundle(result.value, myGeneration)
-                    load()
-                }
-                // No contract, or no service: this build cannot run what it has, or nothing answered.
-                is Fetched.Failed -> showFallbackOr(unsupportedOrFailure(result.code))
-            }
+    /** The first screen of [known]: what they had open when the process ended, or the root. */
+    private suspend fun open(known: AccountState) {
+        accountRequests?.signedIn(known)
+        if (known is AccountState.Present) {
+            become(known)
+            guestTaken = true
         }
+        val gen = generation
+        // Another sign-in ends a restore still waiting on a surface; saving starts after either.
+        val restoring = scope.launch { restoreSaved(gen) }
+        restoreJob = restoring
+        if (people != null) {
+            scope.launch { people.state.collect(::follow) }
+            // Renewed now when it is about to end, so a load finds it fresh.
+            if (known is AccountState.Present) scope.launch { people.access(known.subject) }
+        }
+        restoring.join()
+        restoreJob = null
+        opened = true
     }
 
+    /** The app is in front of the person again: the channel is read and the backend woken when they were away 4 minutes or more. */
+    fun onForeground() = watch.returned()
+
+    /** The person left the app. */
+    fun onBackground() = watch.left()
+
+    /** Signs out through the app's own source of people, which the shell then follows. */
     fun signOut() {
-        if (accounts != null) return accountRequests!!.run(AccountRequest.SignOut) { null }
-        endSession()
-        lastSubject = null
-        diagnostics.emit(AppEvent.SESSION_SIGNED_OUT)
-        _state.update { ShellUiState(scenario = it.scenario, bundle = it.bundle) }
+        if (accountRequests != null) return accountRequests.run(AccountRequest.SignOut) { null }
+        leaving = true
+        scope.launch { people?.signOut() }
     }
-
-    private fun contractLine(session: Session): String =
-        session.contract.let { listOf(it.envelope, it.protocol, it.catalogId, bundles.activeTheme()).joinToString(" · ") }
 
     /**
-     * Follows the Registry's current bundle named by the contract, off the main thread, after the
-     * session opened. The root waits for it, for at most [BUNDLE_WAIT], so that a release's first
-     * screen is drawn whole in its pack and not half in the last one (style-packs); an unchanged
-     * bundle costs nothing. Past that the root loads, and the previous bundle serves until the new
-     * one verifies. With no bundle at all there is nothing to load with, so the load syncs first instead.
+     * The channel, read once: its flags, its rules and its oldest build are in force at once, and the
+     * release it gives this install is fetched, checked and adopted off the main thread. The root's data
+     * waits for that for at most [BUNDLE_WAIT], so that a release's first screen is drawn whole in its
+     * pack and not half in the last one (style-packs); past that the release held goes on serving, and
+     * the new one is drawn by the loads after it arrives.
      */
-    private suspend fun syncBundle(session: Session, gen: Int) {
-        if (flow == null) return
+    private suspend fun hearChannel(opening: Boolean) {
+        if (bundles.readChannel() == ChannelOutcome.Heard) {
+            availabilityChanged()
+            judgeStack()
+        }
+        val named = bundles.named()
+        if (named == null || named == bundles.activeRef()) return checkpoint(SyncOutcome.Unchanged)
         val sync = scope.launch {
-            syncDevelopmentBundle(session)
-            if (gen == generation) {
-                adoptBundle()
-                _state.update { it.copy(contract = contractLine(session)) }
+            val outcome = bundles.sync()
+            checkpoint(outcome)
+            if (outcome is SyncOutcome.Activated) adoptBundle()
+        }
+        // Somebody in the middle of a screen keeps it; the app opening does not wait on what a tick heard.
+        if (opening) {
+            val waiting = scope.launch { withTimeoutOrNull(BUNDLE_WAIT) { sync.join() } }
+            arriving = waiting
+            waiting.join()
+            if (arriving === waiting) arriving = null
+            // In time, while the person has only the first screen: it is drawn again from the new release.
+            if (sync.isCompleted && opened && flow != null && stack.depth <= 1 && rootRelease != bundles.activeRef()) load()
+        }
+        sync.join()
+    }
+
+    private fun checkpoint(outcome: SyncOutcome) {
+        val sink = diagnostics as? DevelopmentCheckpoints ?: return
+        when (outcome) {
+            is SyncOutcome.Activated -> sink.checkpoint(DevelopmentStage.BUNDLE_OFFER_ACTIVATED)
+            is SyncOutcome.Refused -> sink.checkpoint(DevelopmentStage.BUNDLE_OFFER_REFUSED, outcome.finding.name)
+            is SyncOutcome.Unavailable -> sink.checkpoint(DevelopmentStage.BUNDLE_OFFER_UNAVAILABLE)
+            SyncOutcome.Unchanged -> sink.checkpoint(if (bundles.named() == null) DevelopmentStage.BUNDLE_NO_OFFER else DevelopmentStage.BUNDLE_ALREADY_ACTIVE)
+        }
+    }
+
+    /**
+     * Every entry on the stack judged by the rules in force (screen-availability). A live screen that is
+     * off now stays in its place as unavailable, with a way back, and one that is on again loads. A
+     * screen that is not released any more, or that the flow of a release just adopted no longer has,
+     * goes, with whatever is open over it; when it is the root,
+     * which an action's replace opened, the flow's own root opens.
+     */
+    private fun judgeStack() {
+        val routes = flow?.routes ?: return
+        val closed = stack.toList().firstOrNull { offForm(it.route) == ScreenRules.ON_WHEN || routes[it.route]?.surface != it.surfaceId }
+        if (closed != null && closed === stack.root) {
+            held {
+                while (pop() != null) Unit
+                dropRoot()
+            }
+            return load()
+        }
+        if (closed != null) {
+            held {
+                while (stack.top !== closed && stack.depth > 1) pop()
+                pop()
             }
         }
-        withTimeoutOrNull(BUNDLE_WAIT) { sync.join() }
+        for (entry in stack.toList()) {
+            val off = offForm(entry.route) == ScreenRules.OFF_WHEN
+            val view = entry.view
+            when {
+                view == null && off -> if (_state.value.status != ShellStatus.Unavailable) rootUnavailable()
+                view == null -> if (_state.value.status == ShellStatus.Unavailable) load()
+                off -> {
+                    committedOf(entry)?.let { actions.forgetLoad(it.loadId) }
+                    presented -= entry.surfaceId
+                    view.turnOff()
+                }
+                else -> view.turnOn()
+            }
+        }
+        if (closed != null) catchUp()
     }
 
     /**
@@ -454,17 +513,6 @@ class FlowController(
      * and its pack takes effect for the chrome and the next surface. [announce] tells the host of a
      * change of theme; what the app starts from is not one.
      */
-    private suspend fun syncDevelopmentBundle(session: Session) {
-        val outcome = bundles.sync(session)
-        val sink = diagnostics as? DevelopmentCheckpoints ?: return
-        when (outcome) {
-            is SyncOutcome.Activated -> sink.checkpoint(DevelopmentStage.BUNDLE_OFFER_ACTIVATED)
-            is SyncOutcome.Refused -> sink.checkpoint(DevelopmentStage.BUNDLE_OFFER_REFUSED, outcome.finding.name)
-            is SyncOutcome.Unavailable -> sink.checkpoint(DevelopmentStage.BUNDLE_OFFER_UNAVAILABLE)
-            SyncOutcome.Unchanged -> sink.checkpoint(if (session.contract.bundle == null) DevelopmentStage.BUNDLE_NO_OFFER else DevelopmentStage.BUNDLE_ALREADY_ACTIVE)
-        }
-    }
-
     private fun adoptBundle(announce: Boolean = true) {
         adoptPack(announce)
         adoptIcons()
@@ -473,10 +521,12 @@ class FlowController(
         ref?.let { engine.write(StateEngine.Target.App, Writer.SDK, APP_BUNDLE, JsonPrimitive(it)) }
         _state.update { it.copy(bundle = ref) }
         // Another flow or another version: which routes are off is judged again (screen-availability).
-        availabilityChanged(write = false)
+        availabilityChanged()
+        if (announce) judgeStack()
         // The session's values are judged by the session scope, which came with this bundle: what was
-        // read before it (a first run reads them before any bundle is active) is read again.
-        if (announce) actions.refresh()
+        // written before it is written again.
+        person.subject?.let { engine.write(StateEngine.Target.Session, Writer.HOST, SESSION_SUBJECT, JsonPrimitive(it)) }
+        if (announce && sessionValuesRead) actions.refresh()
         showAccount()
     }
 
@@ -501,289 +551,278 @@ class FlowController(
         }
     }
 
-    /**
-     * The host's report that the session ended on its own clock (design D6). Clears exactly as
-     * logout does. The shell schedules this itself from the lifetime the service granted.
-     */
-    fun onSessionExpired() {
-        endSession()
-        diagnostics.emit(AppEvent.SESSION_EXPIRED)
-        _state.update { ShellUiState(scenario = it.scenario, bundle = it.bundle) }
-    }
+    /** The native retry action: one new load of the root. */
+    fun retry() = load()
 
     /**
-     * Ends the session if its local deadline has passed, whether or not the timer has fired: the
-     * timer stalls while the device sleeps. The screen calls this when it starts again, and every
-     * load checks it before sending anything. Returns true if the session ended.
+     * The route a stack without a root starts from: for nobody the flow's signed-out route, when the app
+     * signs people in by a screen and the flow names one that needs no handle; else the flow's root.
      */
-    fun checkLocalExpiry(): Boolean {
-        val deadline = expiresAt ?: return false
-        if (now() < deadline) return false
-        onSessionExpired()
-        return true
+    private fun firstRoute(flow: FlowDocument): String {
+        return flow.signInRoute?.takeIf { person.subject == null && people != null && !people.silent } ?: flow.root
     }
 
-    /** The native retry action: a new load for the current session, or a new session when the last one was refused. */
-    fun retry() {
-        val subject = lastSubject
-        if (sessions.session.value == null && subject != null) signIn(subject) else load()
-    }
-
-    /** Loads the root again for the current session (refresh); the committed root stays until the new one commits. */
+    /** Loads the root (refresh, retry, a new person); what is on screen stays until the new load commits. */
     fun load() {
-        if (checkLocalExpiry()) return
-        val session = sessions.session.value
-        // Nobody is signed in and the screen that says so is up: there is nothing to load.
-        if (session == null && signedOutTemplate != null) return
-        if (session == null || session.subject != _state.value.subject) {
-            // No usable session: nothing from a previous one may stay on screen.
-            endSession()
-            diagnostics.emit(AppEvent.SESSION_REQUIRED)
-            _state.update { ShellUiState(scenario = it.scenario, bundle = it.bundle) }
-            return
-        }
         val myGeneration = generation
         val mySeq = ++loadSeq
         loadJob?.cancel()
         stack.root?.stale = false
-        // A root an action's replace opened whose route is off (screen-availability): no load is asked.
-        if (stack.root?.let { offForm(it.route) } == Availability.OFF_WHEN) return rootUnavailable()
+        // A root an action's replace opened whose route is off (screen-availability): nothing is loaded.
+        if (stack.root?.let { offForm(it.route) } == ScreenRules.OFF_WHEN) return rootUnavailable()
+        rootRelease = bundles.activeRef()
         _state.update { it.copy(status = ShellStatus.Loading) }
         loadJob = scope.launch {
+            // No release is held, neither a kept one nor a baseline: only the channel can still give the app one.
             if (flow == null) {
-                // No stored bundle and no seed: only the service can still give the app something to show.
-                syncDevelopmentBundle(session)
+                watch.heard()
                 if (!isCurrent(myGeneration, mySeq)) return@launch
-                adoptBundle()
+                rootRelease = bundles.activeRef()
             }
-            val surface = rootSurface ?: return@launch fail(ShellStatus.Failure(BUNDLE_UNAVAILABLE))
+            val flow = flow ?: return@launch fail(ShellStatus.Failure(BUNDLE_UNAVAILABLE))
+            val route = stack.root?.route ?: firstRoute(flow)
             // native-components: a root screen this build cannot draw asks for an update; nothing is loaded.
-            rootRoute?.let { updateRequired(it, session) }?.let { return@launch rootUpdateRequired(it) }
-            runLoad(session, surface, myGeneration, mySeq, _state.value.scenario)
+            updateRequired(route)?.let { return@launch rootUpdateRequired(it) }
+            runLoad(route, flow.routes.getValue(route).surface, myGeneration, mySeq)
         }
     }
 
     private fun isCurrent(gen: Int, seq: Int) = gen == generation && seq == loadSeq
 
-    private suspend fun runLoad(session: Session, surface: String, gen: Int, seq: Int, scenario: String?) {
-        val requestId = newId()
-        val outcome = loader.loadSurface(session, surface, null, scenario, requestId, lastSequence) { isCurrent(gen, seq) }
+    private suspend fun runLoad(route: String, surface: String, gen: Int, seq: Int) {
+        val outcome = loader.loadSurface(
+            person, surface, null, { lastSequence }, { isCurrent(gen, seq) },
+            ready = {
+                arriving?.join()
+                // Drawn from the release before the one that came: this load gives way to one of the new release.
+                if (isCurrent(gen, seq) && rootRelease != bundles.activeRef()) load()
+            },
+            onLayout = { presentRoot(route, it) },
+        )
         if (!isCurrent(gen, seq)) return
-
         when (outcome) {
-            LoadOutcome.Superseded -> return
-            is LoadOutcome.TransportFailed -> return when {
-                outcome.sessionLost -> sessionLost()
-                outcome.code == FailureCode.ROUTE_OFF -> rootOff()
-                else -> showFallbackOr(unsupportedOrFailure(outcome.code))
+            LoadOutcome.Superseded -> Unit
+            is LoadOutcome.TransportFailed -> when {
+                outcome.signInLost -> signInLost()
+                outcome.code == FailureCode.SIGN_IN_REQUIRED -> {
+                    diagnostics.emit(AppEvent.SESSION_REQUIRED)
+                    failed(ShellStatus.SessionRequired)
+                }
+                outcome.permanent -> failed(ShellStatus.Unsupported(outcome.code.name))
+                else -> failed(ShellStatus.Failure(outcome.code.name))
             }
-            is LoadOutcome.Rejected -> return showFallbackOr(ShellStatus.Unsupported(outcome.finding.name))
-            is LoadOutcome.Denied -> return showFallbackOr(ShellStatus.Unsupported(outcome.code))
-            is LoadOutcome.Committed -> Unit
+            is LoadOutcome.NotComposed -> failed(ShellStatus.Unsupported(outcome.code))
+            is LoadOutcome.Rejected -> failed(ShellStatus.Unsupported(outcome.finding.name))
+            is LoadOutcome.Denied -> failed(ShellStatus.Unsupported(outcome.code))
+            is LoadOutcome.Committed -> commitRoot(route, outcome)
         }
+    }
 
-        // Commit: what the bindings resolved into the root's scope, with the positions the SDK
-        // gives list items (a handle names one), and the computed paths evaluated over it; then
-        // replace the surface, present the definition and write the values locally. The person's
-        // drafts stay as typed.
-        val envelope = outcome.envelope
-        val hydrated = outcome.hydrated
-        val root = rootEntry()
-        val written = engine.write(StateEngine.Target.Surface(root.id), SurfaceWrites.of(hydrated, engine.scopes.surface(envelope.surfaceId)))
-        if (written !is WriteResult.Committed) return showFallbackOr(ShellStatus.Unsupported(Hydrator.VALUE_SHAPE))
-        if (committedSurfaceId == envelope.surfaceId && !fallbackShown) {
-            sink.replace(envelope.surfaceId, envelope.messages)
-        } else {
-            committedSurfaceId?.let { sink.clear(it) }
-            sink.present(envelope.messages)
+    /** The root's layout goes on screen while its data is asked for, unless something of it is there already. */
+    private fun presentRoot(route: String, envelope: CompositionEnvelope) {
+        if (rootLoad != null) return
+        val root = rootEntry(route)
+        val next = CommittedLoad.of(envelope)
+        drawRoot(envelope, next)
+        rootLayout = next
+        for ((path, value) in SurfaceWrites.empty(envelope)) sink.hydrate(envelope.surfaceId, path, value)
+        hydrateDrafts(root, envelope.surfaceId)
+        present(next)
+        _state.update { it.copy(rootVisible = true) }
+        bundleDrawn()
+        arrange()
+    }
+
+    /** [envelope]'s definition in the renderer: opened, replaced in place, or left alone when it is what is drawn. */
+    private fun drawRoot(envelope: CompositionEnvelope, next: CommittedLoad) {
+        when {
+            rootDrawn != envelope.surfaceId -> {
+                rootDrawn?.let { sink.clear(it) }
+                sink.present(envelope.messages)
+            }
+            rootLoad == null && rootLayout?.components == next.components -> Unit
+            else -> sink.replace(envelope.surfaceId, envelope.messages)
         }
-        committedSurfaceId = envelope.surfaceId
+        rootDrawn = envelope.surfaceId
+    }
+
+    /**
+     * What the bindings resolved into the root's scope, with the positions the SDK gives list items (a
+     * handle names one), and the computed paths evaluated over it; then the definition, and the values
+     * locally. The person's drafts stay as typed.
+     */
+    private fun commitRoot(route: String, loaded: LoadOutcome.Committed) {
+        val envelope = loaded.envelope
+        val hydrated = loaded.hydrated
+        val root = rootEntry(route)
+        val written = engine.write(StateEngine.Target.Surface(root.id), SurfaceWrites.of(hydrated, engine.scopes.surface(envelope.surfaceId)))
+        if (written !is WriteResult.Committed) return failed(ShellStatus.Unsupported(Hydrator.VALUE_SHAPE))
+        val load = CommittedLoad.of(envelope)
+        drawRoot(envelope, load)
+        if (rootLayout != null) for (path in SurfaceWrites.missing(envelope, hydrated)) sink.hydrate(envelope.surfaceId, path, JsonNull)
         val opened = rootLoad == null
         rootLoad?.let { actions.forgetLoad(it.loadId) }
-        rootLoad = CommittedLoad.of(envelope)
-        fallbackShown = false
-        lastSequence = envelope.sequence
-        saved.putInt(SAVED_SEQUENCE, lastSequence)
+        rootLoad = load
+        rootLayout = null
+        applied(envelope.sequence)
         for (path in SurfaceWrites.paths(hydrated)) {
             written.state.read(path)?.let { sink.hydrate(envelope.surfaceId, path, it) }
         }
         hydrateDrafts(root, envelope.surfaceId)
-        present(envelope.surfaceId)
+        present(load)
         diagnostics.emit(AppEvent.ROOT_COMMITTED, loadId = envelope.loadId)
         _state.update { it.copy(status = ShellStatus.Ready, rootVisible = true) }
         bundleDrawn()
         // The root opening at expanded width opens its supporting route beside it (canonical-layouts); a reload does not.
-        if (opened && stack.top === root) held { openSupporting(root, session) } else arrange()
+        if (opened && stack.top === root) held { openSupporting(root) } else arrange()
     }
 
     private fun fail(status: ShellStatus) {
         _state.update { it.copy(status = status) }
     }
 
-    /**
-     * With a served root on screen, a failure keeps it and shows the status, as before. With
-     * nothing served, the installed Tier 0 template is shown instead of a bare code when a bundle
-     * is active (hot-bundle-delivery, decision 4): its structure and reviewed copy, every binding
-     * empty, the refresh action as the retry. No private value is on disk to show.
-     */
-    private fun showFallbackOr(status: ShellStatus) {
+    /** The root's load ended without a commit: what is on screen stays, its layout or what was there, and the root loads again when it is next asked for. */
+    private fun failed(status: ShellStatus) {
         stack.root?.stale = true
-        if (_state.value.rootVisible && !fallbackShown) return fail(status)
-        val code = when (status) {
-            is ShellStatus.Failure -> status.code
-            is ShellStatus.Unsupported -> status.code
-            else -> return fail(status)
-        }
-        // The installed template stands in for the flow's root only, not for a route an action replaced it with.
-        if (stack.root != null && stack.root?.route != flow?.root) return fail(status)
-        val template = bundles.installedTemplate() ?: return fail(status)
-        committedSurfaceId?.let { sink.clear(it); presented -= it }
-        committedSurfaceId = template.surface
-        rootLoad?.let { actions.forgetLoad(it.loadId) }
-        rootLoad = null
-        fallbackShown = true
-        val root = rootEntry()
-        sink.present(BundleVerifier.messagesFor(template))
-        for (binding in template.bindings) {
-            val empty = when (binding.type) {
-                BindingType.RECORD_LIST -> JsonArray(emptyList())
-                BindingType.RECORD -> JsonObject(emptyMap())
-                BindingType.TEXT -> JsonPrimitive("")
-            }
-            sink.hydrate(template.surface, binding.dataPath, empty)
-        }
-        hydrateDrafts(root, template.surface)
-        diagnostics.emit(AppEvent.FALLBACK_SHOWN, code = code)
-        _state.update { it.copy(status = ShellStatus.Fallback(code), rootVisible = true) }
-        bundleDrawn()
-    }
-
-    /** A 409 is not transient: the service said this build cannot run what it has, so no retry; nor is a route that is off. */
-    private fun unsupportedOrFailure(code: FailureCode): ShellStatus =
-        if (code == FailureCode.INCOMPATIBLE || code == FailureCode.ROUTE_OFF) ShellStatus.Unsupported(code.name) else ShellStatus.Failure(code.name)
-
-    /**
-     * The root's load was refused `ROUTE_OFF` (screen-availability). Only a root an action's replace
-     * opened can carry a rule: its route is off from now on; an `offWhen` root stays as unavailable, and
-     * an `onWhen` root is popped, which leaves the flow's own root to open. A root the signed flow gives
-     * no rule was refused like any other load.
-     */
-    private fun rootOff() {
-        val root = stack.root
-        val form = root?.let { flow?.routes?.get(it.route)?.availability }?.takeIf { it in Availability.FORMS }
-        if (root == null || form == null) return showFallbackOr(ShellStatus.Unsupported(FailureCode.ROUTE_OFF.name))
-        bundles.routeRefused(root.route, sessions.session.value?.contract?.environment)
-        availabilityChanged()
-        if (form == Availability.OFF_WHEN) return rootUnavailable()
-        held {
-            while (pop() != null) Unit
-            dropRoot()
-        }
-        load()
+        fail(status)
     }
 
     /**
      * The components [route]'s screen lacks on this build, sorted and once, when none of its templates
-     * is drawable (native-components, D5); null when it is drawable. Each screen is reported once per
-     * release and process: `SCREEN_UPDATE_REQUIRED` in the diagnostics, and to the service with the
-     * release, the screen and the names. Never a crash, never an empty hole.
+     * is drawable (native-components, D5); null when it is drawable. Each layout is in the diagnostics once
+     * per release and process (`SCREEN_UPDATE_REQUIRED`, with the names), and the screen is reported to the Registry. Never a crash, never an empty hole.
      */
-    private fun updateRequired(route: String, session: Session?): List<String>? {
+    private fun updateRequired(route: String): List<String>? {
         val lacking = bundles.routeLacking(route) ?: return null
         val bundle = bundles.activeRef()
         for ((screen, names) in lacking) {
             if (bundle == null || !reportedScreens.add("$bundle/$screen")) continue
             diagnostics.emit(AppEvent.SCREEN_UPDATE_REQUIRED, code = names.joinToString(","))
-            if (session != null) scope.launch { reporter.reportScreen(session, bundle, screen, names) }
         }
+        // The Registry is told of the screen, not of each of its layouts: the first is the one every phone can fall back to.
+        lacking.entries.firstOrNull()?.let { (screen, names) -> bundles.reportUpdateRequired(screen, names) }
         return lacking.values.flatten().distinct().sorted()
     }
 
-    /** The screens already reported as needing an update, by release and template id. */
+    /** The layouts the diagnostics already said need an update, by release and template id. */
     private val reportedScreens = HashSet<String>()
 
     /** The root's screen cannot be drawn on this build: what was drawn goes, and the shell asks for an update. */
-    private fun rootUpdateRequired(components: List<String>) {
-        committedSurfaceId?.let { sink.clear(it); sink.pane(it, null); presented -= it }
-        committedSurfaceId = null
-        rootLoad?.let { actions.forgetLoad(it.loadId) }
-        rootLoad = null
-        fallbackShown = false
-        _state.update { it.copy(status = ShellStatus.UpdateRequired(components), rootVisible = false) }
-        arrange()
-    }
+    private fun rootUpdateRequired(components: List<String>) = rootGone(ShellStatus.UpdateRequired(components))
 
     /** The root's route is off: its surface, if one was drawn, leaves the renderer, and the shell says it is not available. */
     private fun rootUnavailable() {
-        committedSurfaceId?.let { sink.clear(it); sink.pane(it, null); presented -= it }
-        committedSurfaceId = null
-        rootLoad?.let { actions.forgetLoad(it.loadId) }
-        rootLoad = null
-        fallbackShown = false
-        _state.update { it.copy(status = ShellStatus.Unavailable, rootVisible = false) }
+        loadSeq++
+        loadJob?.cancel()
+        rootGone(ShellStatus.Unavailable)
+    }
+
+    private fun rootGone(status: ShellStatus) {
+        clearRoot()
+        _state.update { it.copy(status = status, rootVisible = false) }
         arrange()
     }
 
-    /** The service rejected the session (401): clear as on logout, then ask for a new session. */
-    private fun sessionLost() {
-        endSession()
-        // Still signed in: the trust zone refused the credential though it renewed, so the person may try again.
-        val status = if (accounts?.session?.state?.value is AccountState.Present) ShellStatus.Failure(FailureCode.UNAUTHORIZED.name) else ShellStatus.SessionRequired
-        _state.update { ShellUiState(scenario = it.scenario, status = status) }
+    /** The root's surface leaves the renderer, and its load is forgotten. */
+    private fun clearRoot() {
+        rootDrawn?.let { sink.clear(it); sink.pane(it, null); presented -= it }
+        rootDrawn = null
+        rootLoad?.let { actions.forgetLoad(it.loadId) }
+        rootLoad = null
+        rootLayout = null
     }
 
-    /** Invalidates the generation, stops all pending work for it and removes every private value. */
-    private fun endSession() {
+    /**
+     * The backend refused the credential (401) and it could not be renewed: everything of the person goes,
+     * as on a sign-out. When the app's source of people still says they are signed in, they may try again.
+     */
+    private fun signInLost() {
+        val still = people?.state?.value as? AccountState.Present
+        if (still == null) return nobodyHere()
+        endPerson()
+        become(still)
+        _state.update { ShellUiState(subject = person.subject, bundle = it.bundle, status = ShellStatus.Failure(FailureCode.UNAUTHORIZED.name)) }
+    }
+
+    /** Nobody is signed in any more: the first screen of nobody opens. */
+    private fun nobodyHere() {
+        val opens = opensForNobody()
+        endPerson()
+        diagnostics.emit(AppEvent.SESSION_SIGNED_OUT)
+        _state.update { ShellUiState(bundle = it.bundle) }
+        if (opens) load() else fail(ShellStatus.Failure(FailureCode.UNAUTHORIZED.name))
+    }
+
+    /**
+     * Whether the first screen opens by itself now that whoever was here is gone; else the failure and its
+     * retry. It does, but where the service ended a silent guest: one it had taken (kept while the app was
+     * away and deleted meanwhile, or ended while it was open) gives way to a new one, once a start. One
+     * made in this run and never taken does not, and nor does the one after that once, so a service that
+     * refuses every guest is not asked for one after another.
+     */
+    private fun opensForNobody(): Boolean {
+        val gone = followed
+        if (people?.silent != true || gone?.guest != true || leaving || accountRequests?.leaving == true) return true
+        if (!guestTaken || guestReplaced) return false
+        guestReplaced = true
+        return true
+    }
+
+    /** Ends what the shell is open for: all pending work of it, and every private value. Nobody is here until [become]. */
+    private fun endPerson() {
         generation++
         loadJob?.cancel()
-        signInJob?.cancel()
         restoreJob?.cancel()
         reloadHeld = false
-        expiryJob?.cancel()
-        expiresAt = null
         lastSequence = 0
-        sessions.signOut()
+        sessionValuesRead = false
         actions.clear()
         writtenValues = null
         shownValues = emptyMap()
         renderedOverlays = emptyMap()
         clearStack()
         forgetSaved()
+        person = Person(null)
+        followed = null
     }
 
-    private fun scheduleLocalExpiry(session: Session) {
-        // An account's credential renews; signing out is what ends its session.
-        if (accounts != null) return
-        // Fail closed: a session that arrives without a usable lifetime still ends on the device.
-        val issued = session.expiresInSeconds?.takeIf { it > 0 } ?: DEFAULT_SESSION_SECONDS
-        val lifetime = localLifetime(issued)
-        scheduleExpiryAt(now() + lifetime, lifetime)
+    /** [present] is here, in nobody's place. */
+    private fun become(present: AccountState.Present) {
+        person.become(present.subject)
+        followed = present
+        guestTaken = false
+        leaving = false
+        _state.update { it.copy(subject = present.subject) }
+        engine.write(StateEngine.Target.Session, Writer.HOST, SESSION_SUBJECT, JsonPrimitive(present.subject))
+        diagnostics.emit(AppEvent.SESSION_SIGNED_IN)
     }
 
-    /** The timer waits [wait], computed before it starts, so a late start never shortens the granted lifetime. */
-    private fun scheduleExpiryAt(deadline: Duration, wait: Duration = deadline - now()) {
-        expiryJob?.cancel()
-        expiresAt = deadline
-        expiryJob = scope.launch {
-            expiryTimer(wait)
-            onSessionExpired()
+    /** A sign-in replaces the stack with the flow's root, and a sign-out with the signed-out route, as a declared `replace` does. */
+    private fun follow(state: AccountState) {
+        accountRequests?.signedIn(state)
+        when (state) {
+            AccountState.Unknown -> Unit
+            is AccountState.Present -> when {
+                followed?.number == state.number -> Unit
+                // The guest a load just made for nobody: the screen that asked for it stays, and its answer is theirs.
+                people?.silent == true && state.guest && person.subject == null -> become(state)
+                else -> {
+                    endPerson()
+                    become(state)
+                    _state.update { ShellUiState(subject = person.subject, bundle = it.bundle) }
+                    load()
+                }
+            }
+            AccountState.SignedOut -> if (person.subject != null) nobodyHere()
         }
     }
 
     // -- saved state across process death (persistence-and-restoration) ---------------------------
 
-    /** The live session and its local deadline, kept for a restore; nowhere but the saved state. */
-    private fun saveSession(session: Session) {
-        val deadline = expiresAt ?: if (accounts != null) now() + ACCOUNT_KEPT else return
-        saved.putString(SAVED_SESSION, SavedSession.of(session, deadline.inWholeMilliseconds, now().inWholeMilliseconds).encode())
-    }
-
-    /** The stack's routes and handles and each surface's kept values; nothing when there is no stack. */
+    /** Whose the stack is, its routes and handles and each surface's kept values; nothing when there is no stack, or only the signed-out screen. */
     private fun saveStack() {
-        // The session again, so its saved time is recent and a clock behind it still means a reboot.
-        sessions.session.value?.let(::saveSession)
         val entries = stack.toList()
-        if (entries.isEmpty() || sessions.session.value == null) return run { saved.remove(SAVED_STACK) }
+        if (entries.isEmpty() || (person.subject == null && entries.first().route == flow?.signedOut)) return forgetSaved()
         val surfaces = engine.snapshot.value.surfaces
         val stack = SavedStack(
             profile = BaseProfile.BUNDLE_PROFILE,
@@ -794,51 +833,29 @@ class FlowController(
             },
         )
         // Over its bound, nothing of the stack is kept: a restore then opens the root as a new load.
-        val text = SavedStacks.encode(stack)
-        if (text == null) saved.remove(SAVED_STACK) else saved.putString(SAVED_STACK, text)
+        val text = SavedStacks.encode(stack) ?: return forgetSaved()
+        saved.putString(SAVED_PERSON, person.subject.orEmpty())
+        saved.putString(SAVED_STACK, text)
     }
 
     private fun forgetSaved() {
-        saved.remove(SAVED_SESSION)
+        saved.remove(SAVED_PERSON)
         saved.remove(SAVED_STACK)
-        saved.remove(SAVED_SEQUENCE)
     }
 
     /**
-     * After process death: the kept session if its local deadline holds, then the kept stack. The
-     * entries above the root are loaded again first, in stack order and by their handles, because a
-     * handle points into the session's latest root load and a new root load would supersede it. The
-     * root is loaded only once it is on top again (it stays [StackEntry.stale] until then), so the
-     * handles kept for the entries above it stay valid for another process death. The first entry
-     * that cannot be loaded ends the stack beneath it. Nothing the server wrote was kept, so nothing from before shows;
-     * no action is invoked (the session values are read again).
+     * After process death: the kept stack, when it is [person]'s. The entries above the root are loaded
+     * again first, in stack order and by their handles, because a handle points into the person's latest
+     * root load and a new root load would supersede it. The root is loaded only once it is on top again
+     * (it stays [StackEntry.stale] until then), so the handles kept for the entries above it stay valid
+     * for another process death. The first entry that cannot be loaded ends the stack beneath it. Nothing
+     * the server wrote was kept, so nothing from before shows; no action is invoked (the session values
+     * are read again). With nothing of theirs kept, the first screen opens.
      */
-    private suspend fun restoreSaved(startGeneration: Int) {
-        saved.string(SAVED_SCENARIO)?.let { scenario -> _state.update { it.copy(scenario = scenario) } }
-        // A sign-in that completed while the bundle was being verified is newer than anything kept.
-        if (generation != startGeneration || sessions.session.value != null) return
-        val text = saved.string(SAVED_SESSION) ?: return
-        val kept = SavedSession.decode(text)
-        if (kept == null) {
-            forgetSaved()
-            return diagnostics.emit(AppEvent.RESTORE_DISCARDED, code = SavedStacks.Refusal.RESTORE_FORMAT.name)
-        }
-        val session = kept.live(now().inWholeMilliseconds)
-        if (session == null) {
-            forgetSaved()
-            return diagnostics.emit(AppEvent.SESSION_EXPIRED)
-        }
-        sessions.restore(session)
-        lastSubject = session.subject
-        lastSequence = saved.int(SAVED_SEQUENCE) ?: 0
-        val gen = generation
-        _state.update { it.copy(subject = session.subject, contract = contractLine(session), status = ShellStatus.Loading) }
-        engine.write(StateEngine.Target.Session, Writer.HOST, SESSION_SUBJECT, JsonPrimitive(session.subject))
-        if (accounts == null) scheduleExpiryAt(kept.deadlineMs.milliseconds)
-        actions.refresh()
-        syncBundle(session, gen)
-
-        val read = saved.string(SAVED_STACK)?.let {
+    private suspend fun restoreSaved(gen: Int) {
+        val theirs = saved.string(SAVED_PERSON) == person.subject.orEmpty()
+        if (!theirs) forgetSaved()
+        val read = saved.string(SAVED_STACK)?.takeIf { flow != null }?.let {
             SavedStacks.read(it, BaseProfile.BUNDLE_PROFILE, engine.scopes, flow, bundles.activeActions().replaceTargets, bundles.offRoutes().keys)
         }
         when (read) {
@@ -851,13 +868,13 @@ class FlowController(
                 writeKept(root, entries.first())
                 rootScroll.reset(scrollOf(root))
                 for (savedEntry in entries.drop(1)) {
-                    val entry = pushEntry(savedEntry.route, savedEntry.surface, savedEntry.handle, session)
+                    val entry = pushEntry(savedEntry.route, savedEntry.surface, savedEntry.handle)
                     if (entry == null) {
                         diagnostics.emit(AppEvent.RESTORE_DISCARDED, code = SavedStacks.Refusal.RESTORE_ROUTE.name)
                         break
                     }
                     writeKept(entry, savedEntry)
-                    // Its first answer, or the entry gone: popped by the person, or the session ended.
+                    // Its first answer, or the entry gone: popped by the person, or somebody else signed in.
                     val status = entry.view?.status ?: break
                     val (answer, present) = combine(status, _entries) { s, list -> s to (entry in list) }
                         .first { (s, present) -> s !is RouteStatus.Loading || !present }
@@ -873,7 +890,7 @@ class FlowController(
             }
         }
         if (gen != generation) return
-        diagnostics.emit(AppEvent.STATE_RESTORED)
+        if (read is SavedStacks.Read.Ok) diagnostics.emit(AppEvent.STATE_RESTORED)
         if (stack.top === stack.root || stack.root == null) load() else stack.root?.stale = true
     }
 
@@ -901,7 +918,7 @@ class FlowController(
     }
 
     /**
-     * Sign-out and session loss: every entry above the root goes with its controller, the root's
+     * The person goes: every entry above the root goes with its controller, the root's
      * surface goes, and every surface, flow and session scope; the app scope stays.
      */
     private fun clearStack() {
@@ -917,24 +934,22 @@ class FlowController(
         _entries.value = emptyList()
         engine.endSession()
         presented.clear()
-        committedSurfaceId?.let { sink.clear(it) }
-        committedSurfaceId = null
+        rootDrawn?.let { sink.clear(it) }
+        rootDrawn = null
         rootLoad = null
-        fallbackShown = false
-        signedOutTemplate = null
+        rootLayout = null
         rootScroll.reset(0)
         _state.update { it.copy(rootVisible = false, depth = 0) }
     }
 
     /**
-     * The root entry, pushed with the flow's scope when the first root of a session commits: the
-     * flow's root, or [route] when an action's `after.replace` opened it or a restored stack starts at it.
+     * The root entry, pushed with the flow's scope when a person's first root is drawn: route [name], the
+     * flow's root, its signed-out route, the one an action's `after.replace` opened or a restored stack's.
      */
-    private fun rootEntry(route: String? = null): StackEntry {
+    private fun rootEntry(name: String): StackEntry {
         stack.root?.let { return it }
-        // A root is only ever committed or restored under a flow.
+        // A root is only ever drawn or restored under a flow.
         val flow = checkNotNull(flow)
-        val name = route ?: flow.root
         val entry = StackEntry("e${++entrySeq}", name, flow.routes.getValue(name).surface)
         engine.openFlow(flow.scope)
         engine.openSurface(entry.id, entry.surfaceId)
@@ -944,69 +959,6 @@ class FlowController(
     }
 
     // -- accounts (backend-sign-in) ----------------------------------------------------------------
-
-    /**
-     * The session of whoever the device keeps signed in: what was saved of it when it is theirs, else
-     * a new one. Then every change of who is signed in, as it comes.
-     */
-    private suspend fun restoreAccount(accounts: ShellAccounts, startGeneration: Int) {
-        val known = accounts.session.known()
-        accountRequests?.signedIn(known)
-        saved.string(SAVED_SCENARIO)?.let { scenario -> _state.update { it.copy(scenario = scenario) } }
-        val kept = saved.string(SAVED_SESSION)?.let(SavedSession::decode)
-        val theirs = known is AccountState.Present && kept?.subject == known.subject
-        if (theirs) {
-            followed = (known as AccountState.Present).number
-            restoreJob = scope.launch { restoreSaved(startGeneration) }
-        } else {
-            forgetSaved()
-        }
-        scope.launch { accounts.session.state.collect(::follow) }
-        restoreJob?.join()
-        restoreJob = null
-        // Saved, but past restoring: a new session.
-        if (theirs && generation == startGeneration && sessions.session.value == null) signIn(checkNotNull(kept).subject)
-        combine(engine.snapshot, _entries) { _, _ -> }.collect { saveStack() }
-    }
-
-    /** A sign-in replaces the stack with the flow's root, and a sign-out with the signed-out route, as a declared `replace` does. */
-    private fun follow(state: AccountState) {
-        accountRequests?.signedIn(state)
-        when (state) {
-            AccountState.Unknown -> Unit
-            is AccountState.Present -> if (followed != state.number) {
-                followed = state.number
-                signIn(state.subject)
-            }
-            AccountState.SignedOut -> {
-                val ended = followed != null || sessions.session.value != null
-                followed = null
-                endSession()
-                lastSubject = null
-                if (ended) diagnostics.emit(AppEvent.SESSION_SIGNED_OUT)
-                _state.update { ShellUiState(scenario = it.scenario, bundle = it.bundle) }
-                showSignedOut()
-            }
-        }
-    }
-
-    /** The signed-out route's installed template, with no value in it; nothing when the flow names none (`signedOut`) or it needs a load. */
-    private fun showSignedOut() {
-        if (accounts == null) return
-        val route = flow?.signedOut ?: return
-        val target = flow?.routes?.get(route) ?: return
-        val template = bundles.installedTemplate(route)?.takeIf { it.bindings.none { binding -> binding.required } } ?: return
-        if (target.handle != null || engine.scopes.surface(target.surface) == null || stack.root != null) return
-        committedSurfaceId = template.surface
-        signedOutTemplate = CommittedLoad("", template.surface, template.components)
-        val root = rootEntry(route)
-        sink.present(BundleVerifier.messagesFor(template))
-        hydrateDrafts(root, template.surface)
-        present(template.surface)
-        _state.update { it.copy(rootVisible = true, status = ShellStatus.Ready) }
-        arrange()
-        bundleDrawn()
-    }
 
     /**
      * A screen drew from the active bundle: a version switched to has proved it starts
@@ -1026,8 +978,7 @@ class FlowController(
         val requests = accountRequests ?: return diagnostics.emit(AppEvent.ACTION_UNREGISTERED)
         val request = AccountEvents.read(name, context) ?: return diagnostics.emit(AppEvent.ACTION_UNREGISTERED)
         val scope = engine.snapshot.value.surfaces[top.id] ?: return
-        val shown = committedOf(top) ?: signedOutTemplate?.takeIf { it.surfaceId == surfaceId }
-        val hidden = shown?.let { hiddenInputs(it, scope) }.orEmpty()
+        val hidden = drawnOf(top)?.let { hiddenInputs(it, scope) }.orEmpty()
         requests.run(request) { path -> AccountEvents.typed(scope, path, hidden) }
     }
 
@@ -1044,8 +995,7 @@ class FlowController(
         val top = onScreen(surfaceId) ?: return
         if (name !in DeviceEvents.names) return diagnostics.emit(AppEvent.ACTION_UNREGISTERED)
         val scope = engine.snapshot.value.surfaces[top.id] ?: return
-        val shown = committedOf(top) ?: signedOutTemplate?.takeIf { it.surfaceId == surfaceId }
-        val hidden = shown?.let { hiddenInputs(it, scope) }.orEmpty()
+        val hidden = drawnOf(top)?.let { hiddenInputs(it, scope) }.orEmpty()
         if (!devices.run(top.id, name, context) { path -> AccountEvents.typed(scope, path, hidden) } && !devices.busy(top.id)) {
             diagnostics.emit(AppEvent.ACTION_UNREGISTERED)
         }
@@ -1054,14 +1004,14 @@ class FlowController(
     fun cancelAccountDelete() = accountRequests?.cancelDelete() ?: Unit
 
     private fun accountPathsOf(entry: StackEntry): Set<String> =
-        if (accounts == null) emptySet() else committedOf(entry)?.let { AccountEvents.paths(it.components) }.orEmpty()
+        if (accountRequests == null) emptySet() else drawnOf(entry)?.let { AccountEvents.paths(it.components) }.orEmpty()
 
     /**
      * The account's state in the app scope, at the [ACCOUNT] leaves the bundle declares written by the
      * `sdk`, and on every presented surface at `/_app`. A leaf it does not declare is not written.
      */
     private fun showAccount() {
-        if (accounts == null) return
+        if (accountRequests == null) return
         val view = account.value
         val leaves = mapOf(
             "busy" to JsonPrimitive(view.busy),
@@ -1156,36 +1106,36 @@ class FlowController(
      */
     fun navigate(surfaceId: String, route: String, position: Int?) {
         val top = onScreen(surfaceId) ?: return
-        val session = sessions.session.value ?: return
         if (reloading(top)) return diagnostics.emit(AppEvent.TAP_DURING_RELOAD)
-        val loadId = committedOf(top)?.loadId ?: return
+        // A layout still without its data opens what takes no handle; it holds no item to open by one.
+        val loadId = drawnOf(top)?.loadId ?: return
         val scope = engine.snapshot.value.surfaces[top.id]
         val flow = flow
         // How many items the tapped list holds: the list the target route's handle names, in the top's scope.
         val list = flow?.routes?.get(route)?.handle?.list
         val listed = list?.let { (scope?.read(it) as? JsonArray)?.size } ?: 0
         val step = Navigator.navigate(flow, top.route, route, loadId, position, listed)
-        if (step is Navigator.Step.Refused) return refuse(step.finding, session, loadId)
+        if (step is Navigator.Step.Refused) return refuse(step.finding)
         // An `onWhen` route that is off is not opened (screen-availability); an `offWhen` one opens as unavailable ([pushEntry]).
-        if (offForm(route) == Availability.ON_WHEN) return refuseOff()
-        if (step is Navigator.Step.Switch) return switchTo(top, step, session, loadId)
+        if (offForm(route) == ScreenRules.ON_WHEN) return refuseOff()
+        if (step is Navigator.Step.Switch) return switchTo(top, step)
         step as Navigator.Step.Push
         // The handle leaves the device: only the position, a value classed internal, may be in it.
         val handle = step.handle
         if (handle != null && (scope == null || !StateEgress.mayLeaveDevice(scope, "$list/${handle.position}/position"))) {
-            return refuse(Finding.FLOW_TARGET_UNKNOWN, session, loadId)
+            return refuse(Finding.FLOW_TARGET_UNKNOWN)
         }
-        if (engine.scopes.surface(step.target.surface) == null) return refuse(Finding.FLOW_TARGET_UNKNOWN, session, loadId)
+        if (engine.scopes.surface(step.target.surface) == null) return refuse(Finding.FLOW_TARGET_UNKNOWN)
         // From the surface beside which a pane is open (canonical-layouts), a route that sits beside it takes the pane's place.
         val pane = stack.top?.takeIf { it !== top && Panes.beside(flow, top.route, step.route) != null }
         if (pane != null && pane.route == step.route && step.handle == null) return
-        if (pane == null && stack.depth >= (flow?.maxDepth ?: BackStack.MAX_DEPTH)) return refuse(Finding.FLOW_STACK_LIMIT, session, loadId)
+        if (pane == null && stack.depth >= (flow?.maxDepth ?: BackStack.MAX_DEPTH)) return refuse(Finding.FLOW_STACK_LIMIT)
 
         if (top === stack.root) rootScroll.position.let { engine.write(StateEngine.Target.Surface(top.id), Writer.SDK, VIEW_SCROLL, JsonPrimitive(it)) }
         held {
             if (pane != null) pop()
-            val entry = pushEntry(step.route, step.target.surface, step.handle, session) ?: return@held refuse(Finding.FLOW_STACK_LIMIT, session, loadId)
-            openSupporting(entry, session)
+            val entry = pushEntry(step.route, step.target.surface, step.handle) ?: return@held refuse(Finding.FLOW_STACK_LIMIT)
+            openSupporting(entry)
         }
     }
 
@@ -1197,13 +1147,13 @@ class FlowController(
      * otherwise the stack is popped to the root entry by entry, each popped entry's controller and
      * scope disposed as back disposes them, and the target is pushed unless it is the root.
      */
-    private fun switchTo(top: StackEntry, step: Navigator.Step.Switch, session: Session, loadId: String) {
-        val flow = flow ?: return refuse(Finding.FLOW_TARGET_UNKNOWN, session, loadId)
-        if (engine.scopes.surface(step.target.surface) == null) return refuse(Finding.FLOW_TARGET_UNKNOWN, session, loadId)
+    private fun switchTo(top: StackEntry, step: Navigator.Step.Switch) {
+        val flow = flow ?: return refuse(Finding.FLOW_TARGET_UNKNOWN)
+        if (engine.scopes.surface(step.target.surface) == null) return refuse(Finding.FLOW_TARGET_UNKNOWN)
         // The stack's first entry is the root: the flow's, or the route an action's after.replace opened.
         val root = rootRoute ?: flow.root
         val toRoot = step.route == root
-        if (!toRoot && flow.maxDepth == 1) return refuse(Finding.FLOW_STACK_LIMIT, session, loadId)
+        if (!toRoot && flow.maxDepth == 1) return refuse(Finding.FLOW_STACK_LIMIT)
         val kept = if (toRoot) listOf(root) else listOf(root, step.route)
         val routes = stack.toList().map { it.route }
         val rest = routes.drop(kept.size)
@@ -1213,8 +1163,8 @@ class FlowController(
         held {
             while (pop() != null) Unit
             if (!toRoot) {
-                val entry = pushEntry(step.route, step.target.surface, null, session) ?: return@held refuse(Finding.FLOW_STACK_LIMIT, session, loadId)
-                openSupporting(entry, session)
+                val entry = pushEntry(step.route, step.target.surface, null) ?: return@held refuse(Finding.FLOW_STACK_LIMIT)
+                openSupporting(entry)
             }
         }
         // Uncovered, the root may have been marked stale while it was under the popped entries, as after back.
@@ -1227,13 +1177,13 @@ class FlowController(
      * that takes a handle, or a full stack, opens nothing; at compact and medium the person reaches it
      * by its edge.
      */
-    private fun openSupporting(main: StackEntry, session: Session) {
+    private fun openSupporting(main: StackEntry) {
         if (!Panes.paned(windowClass)) return
         val flow = flow ?: return
         val name = flow.routes[main.route]?.supporting ?: return
         val target = flow.routes[name]?.takeIf { it.handle == null } ?: return
         if (stack.depth >= flow.maxDepth) return
-        pushEntry(name, target.surface, null, session)
+        pushEntry(name, target.surface, null)
     }
 
     /** Runs [change] to the stack and draws its outcome once, not each step of it. */
@@ -1256,29 +1206,31 @@ class FlowController(
      * supporting route is then not opened), and takes its place without a load, as
      * [RouteStatus.Unavailable], when its form is `offWhen`.
      */
-    private fun pushEntry(route: String, surfaceId: String, handle: NavigationHandle?, session: Session): StackEntry? {
+    private fun pushEntry(route: String, surfaceId: String, handle: NavigationHandle?): StackEntry? {
         val target = flow?.routes?.get(route) ?: return null
         if (target.surface != surfaceId || (target.handle == null) != (handle == null)) return null
         if (engine.scopes.surface(surfaceId) == null) return null
         val off = offForm(route)
-        if (off == Availability.ON_WHEN) return null
+        if (off == ScreenRules.ON_WHEN) return null
         val entry = StackEntry("e${++entrySeq}", route, surfaceId, handle)
         if (stack.push(entry) is BackStack.Push.Refused) return null
         engine.openSurface(entry.id, entry.surfaceId)
         val gen = generation
-        attachView(entry, session, available = off == null) { gen == generation && live(entry) }
+        attachView(entry, available = off == null) { gen == generation && live(entry) }
         diagnostics.emit(AppEvent.SURFACE_PUSHED)
         onStackChanged()
         return entry
     }
 
     /**
-     * Whether [entry] is on screen by the stack's shape: on top, or directly under a route that sits
-     * beside it (canonical-layouts). Not by the width, so a load does not fail because the window turned.
+     * Whether [entry] may take what it asked for, by the stack's shape: on top, or directly under a route
+     * that sits beside it (canonical-layouts); and one covered while only its layout was drawn, whose
+     * first load nothing above it names. Not by the width, so a load does not fail because the window turned.
      */
     private fun live(entry: StackEntry): Boolean {
         val top = stack.top ?: return false
         if (top === entry) return true
+        if (entry.view?.committed == null) return stack.toList().any { it === entry }
         val list = stack.toList()
         return list.size >= 2 && list[list.size - 2] === entry && Panes.beside(flow, entry.route, top.route) != null
     }
@@ -1288,26 +1240,29 @@ class FlowController(
      * when the route's screen names components this build cannot draw (native-components, D5), shows
      * "Update the app to use this" with no load, reported once.
      */
-    private fun attachView(entry: StackEntry, session: Session, available: Boolean = true, isLive: () -> Boolean) {
-        val lacking = if (available) updateRequired(entry.route, session) else null
+    private fun attachView(entry: StackEntry, available: Boolean = true, isLive: () -> Boolean) {
+        val lacking = if (available) updateRequired(entry.route) else null
         entry.view = RouteController(
             loader = loader,
             sink = sink,
             engine = engine,
             diagnostics = this.diagnostics,
-            session = session,
+            person = person,
             surfaceId = entry.surfaceId,
             handle = entry.handle,
             entry = entry.id,
             parent = scope,
-            newId = newId,
             lastSequence = { lastSequence },
             onApplied = ::applied,
             isLive = isLive,
-            onSessionLost = ::sessionLost,
+            onSignInLost = ::signInLost,
+            onLayout = { layout ->
+                present(layout)
+                hydrateDrafts(entry, layout.surfaceId)
+            },
             onCommitted = { load, replaced ->
                 replaced?.let { actions.forgetLoad(it.loadId) }
-                present(load.surfaceId)
+                present(load)
                 hydrateDrafts(entry, load.surfaceId)
                 // Marked while its first load ran, whose answer may predate the action.
                 catchUp()
@@ -1316,43 +1271,20 @@ class FlowController(
             },
             onReloadFailed = { entry.stale = true },
             available = available,
-            onRouteOff = { routeOff(entry) },
             updateRequired = lacking,
         )
     }
 
-    /**
-     * A load of [entry]'s surface was refused `ROUTE_OFF` (screen-availability): its route is off from
-     * now on. An `onWhen` entry is popped, with whatever is open over it; an `offWhen` entry stays, as
-     * unavailable, and what it had drawn goes. A route the signed flow gives no rule is not judged.
-     */
-    private fun routeOff(entry: StackEntry): RouteOff {
-        // An empty-pane screen is no route's entry; a route the flow gives no rule cannot be off.
-        if (stack.toList().none { it === entry }) return RouteOff.UNJUDGED
-        val form = flow?.routes?.get(entry.route)?.availability?.takeIf { it in Availability.FORMS } ?: return RouteOff.UNJUDGED
-        bundles.routeRefused(entry.route, sessions.session.value?.contract?.environment)
-        availabilityChanged()
-        if (form == Availability.OFF_WHEN) {
-            committedOf(entry)?.let { actions.forgetLoad(it.loadId) }
-            presented -= entry.surfaceId
-            return RouteOff.UNAVAILABLE
-        }
-        held {
-            while (stack.top !== entry && stack.depth > 1) pop()
-            pop()
-        }
-        catchUp()
-        return RouteOff.POPPED
-    }
-
-    /** A pushed surface applied [sequence]; kept so an older definition is still stale after a restore. */
+    /** A surface applied [sequence]: an older definition is stale from now on. */
     private fun applied(sequence: Int) {
         lastSequence = maxOf(lastSequence, sequence)
-        saved.putInt(SAVED_SEQUENCE, lastSequence)
     }
 
-    /** The committed load of [entry]'s surface: a handle points into it, and a refusal is reported against it. */
+    /** The committed load of [entry]'s surface: a handle points into it, and an action names it. */
     private fun committedOf(entry: StackEntry): CommittedLoad? = if (entry === stack.root) rootLoad else entry.view?.committed
+
+    /** What [entry] has on screen: its committed load, or its layout while there is none. */
+    private fun drawnOf(entry: StackEntry): CommittedLoad? = if (entry === stack.root) rootLoad ?: rootLayout else entry.view?.drawn
 
     // -- declared actions (generic-actions) ---------------------------------------------------------
 
@@ -1367,7 +1299,6 @@ class FlowController(
      */
     fun raiseAction(surfaceId: String, name: String, position: Int?): InvocationWait? {
         val top = onScreen(surfaceId) ?: return null
-        if (sessions.session.value == null) return null
         if (reloading(top)) return none(AppEvent.TAP_DURING_RELOAD)
         val action = bundles.activeActions()[name]?.takeIf { surfaceId in it.surfaces }
             ?: return none(AppEvent.ACTION_UNREGISTERED)
@@ -1422,11 +1353,8 @@ class FlowController(
 
     /** A fixed projection of whether the surface on top and the session are the ones the Studio expects; no value. */
     fun checkpointDevelopment(nonce: String, expectedSurface: String, expectedSubject: String): JsonObject {
-        val liveSession = sessions.session.value?.takeIf { expiresAt?.let { deadline -> now() < deadline } == true }
-        val top = stack.top
-        val surface = if (liveSession != null && top != null && committedOf(top) != null &&
-            (top !== stack.root || !fallbackShown) && !reloading(top)) top.surfaceId else null
-        return DevelopmentProjection.checkpoint(nonce,bundles.activeRef()?.toString(),surface,liveSession?.subject,expectedSurface,expectedSubject)
+        val surface = stack.top?.takeIf { person.subject != null && committedOf(it) != null && !reloading(it) }?.surfaceId
+        return DevelopmentProjection.checkpoint(nonce, bundles.activeRef()?.toString(), surface, person.subject, expectedSurface, expectedSubject)
     }
 
     /** The committed load of the surface [surface] on screen; null when it is not on screen or not committed. */
@@ -1454,7 +1382,7 @@ class FlowController(
         val declaration = name?.let { bundles.activeActions()[it] }
         val action = when {
             name == null -> "unavailable"
-            sessions.session.value == null -> "no-session"
+            person.subject == null -> "no-session"
             reloading(top) -> "reloading"
             declaration == null -> "unavailable"
             !ActionArguments.complete(declaration, ActionArguments.read(declaration, scope, hiddenInputs(load, scope))) -> "required-input-missing"
@@ -1529,7 +1457,7 @@ class FlowController(
             (diagnostics as? DevelopmentCheckpoints)?.checkpoint(DevelopmentStage.REFRESH_STARTED, loadId = committedOf(top)?.loadId)
             return load()
         }
-        if (view.committed == null || checkLocalExpiry()) return
+        if (view.committed == null) return
         (diagnostics as? DevelopmentCheckpoints)?.checkpoint(DevelopmentStage.REFRESH_STARTED, loadId = committedOf(top)?.loadId)
         top.stale = false
         view.reload()
@@ -1555,17 +1483,16 @@ class FlowController(
      * later, by Check again, may find another surface on top; then there is no edge to follow.
      */
     private fun openAfter(after: DeclaredAfter, action: DeclaredAction) {
-        val session = sessions.session.value ?: return
         val target = flow?.routes?.get(after.route) ?: return
         // An `onWhen` route that is off is not opened, and nothing is popped for it (screen-availability).
-        if (offForm(after.route) == Availability.ON_WHEN) return refuseOff()
+        if (offForm(after.route) == ScreenRules.ON_WHEN) return refuseOff()
         if (after.replace) return replaceWith(after.route, target)
         if (!after.reset && stack.top?.surfaceId !in action.surfaces) return
         // Nothing popped to loads: the route goes over the root at once. A root left uncovered by a refused push loads below.
         held {
             if (after.reset) while (stack.depth > 1) pop()
-            val entry = pushEntry(after.route, target.surface, null, session)
-            if (entry == null) diagnostics.emit(AppEvent.NAVIGATION_REFUSED, code = Finding.FLOW_STACK_LIMIT.name) else openSupporting(entry, session)
+            val entry = pushEntry(after.route, target.surface, null)
+            if (entry == null) diagnostics.emit(AppEvent.NAVIGATION_REFUSED, code = Finding.FLOW_STACK_LIMIT.name) else openSupporting(entry)
         }
     }
 
@@ -1592,12 +1519,8 @@ class FlowController(
     private fun dropRoot() {
         disposeEmptyPane()
         val root = stack.clear().singleOrNull() ?: return
-        rootLoad?.let { actions.forgetLoad(it.loadId) }
-        rootLoad = null
+        clearRoot()
         engine.closeSurface(root.id)
-        committedSurfaceId?.let { sink.clear(it); sink.pane(it, null); presented -= it }
-        committedSurfaceId = null
-        fallbackShown = false
         rootScroll.reset(0)
         _state.update { it.copy(rootVisible = false) }
         diagnostics.emit(AppEvent.SURFACE_POPPED)
@@ -1688,8 +1611,8 @@ class FlowController(
         if (changed || measured) arrange()
     }
 
-    /** Whether [entry]'s surface is in the renderer: committed, or for the root, the installed template shown in its place. */
-    private fun shown(entry: StackEntry): Boolean = if (entry === stack.root) committedSurfaceId != null else committedOf(entry) != null
+    /** Whether [entry]'s surface is in the renderer, whole or its layout alone. */
+    private fun shown(entry: StackEntry): Boolean = if (entry === stack.root) rootDrawn != null else entry.view?.drawn != null
 
     /** The entry on screen that draws [surfaceId]: the one on top, the one beside it, or the empty pane's screen. */
     private fun onScreen(surfaceId: String): StackEntry? {
@@ -1763,13 +1686,12 @@ class FlowController(
     private fun emptyPaneOf(list: StackEntry): StackEntry? {
         emptyPane?.let { if (it.listId == list.id) return it.entry else disposeEmptyPane() }
         val screen = flow?.routes?.get(list.route)?.emptyPane ?: return null
-        val session = sessions.session.value ?: return null
         if (committedOf(list) == null || engine.scopes.surface(screen.surface) == null) return null
         val entry = StackEntry("e${++entrySeq}", "", screen.surface)
         engine.openSurface(entry.id, entry.surfaceId)
         val gen = generation
         emptyPane = EmptyPane(list.id, entry)
-        attachView(entry, session) { gen == generation && emptyPane?.entry === entry }
+        attachView(entry) { gen == generation && emptyPane?.entry === entry }
         return entry
     }
 
@@ -1785,11 +1707,24 @@ class FlowController(
         presented -= entry.surfaceId
     }
 
-    /** [surfaceId] is on screen: it reads the session's values from now on. */
-    private fun present(surfaceId: String) {
-        presented += surfaceId
+    /** [load]'s surface is on screen: it reads the session's values from now on, which are asked for the first time a screen names one. */
+    private fun present(load: CommittedLoad) {
+        presented += load.surfaceId
+        if (!sessionValuesRead && readsSession(load)) {
+            sessionValuesRead = true
+            actions.refresh()
+        }
         renderActions(actions.view.value)
         showAccount()
+    }
+
+    /** Whether [load]'s definition names a session value the trust zone writes, and there is somebody to read it for. */
+    private fun readsSession(load: CommittedLoad): Boolean {
+        if (person.subject == null && people?.silent != true) return false
+        val schema = engine.scopes.ofKind(ScopeKind.SESSION)?.schema ?: return false
+        return SESSION_PATH.findAll(load.components.toString()).any { found ->
+            StatePaths.nodeAt(schema, found.groupValues[1])?.let(StatePaths::writerOf) == Writer.SERVER
+        }
     }
 
     /**
@@ -1799,7 +1734,7 @@ class FlowController(
     private fun onActionsChanged(view: ActionView) {
         if (view.notice?.kind == ActionNotice.Kind.SESSION_LOST) {
             actions.acknowledge(view.notice!!)
-            return sessionLost()
+            return signInLost()
         }
         val confirmed = view.confirmed
         if (confirmed != null && confirmed != writtenValues) {
@@ -1874,10 +1809,7 @@ class FlowController(
         return popped
     }
 
-    private fun refuse(finding: Finding, session: Session, loadId: String) {
-        diagnostics.emit(AppEvent.NAVIGATION_REFUSED, code = finding.name)
-        scope.launch { reporter.report(session, loadId, finding.name) }
-    }
+    private fun refuse(finding: Finding) = diagnostics.emit(AppEvent.NAVIGATION_REFUSED, code = finding.name)
 
     private fun onStackChanged() {
         if (holdArrange) return
@@ -1886,7 +1818,7 @@ class FlowController(
     }
 
     companion object {
-        /** How long a new session's root waits for a changed bundle to arrive and verify. */
+        /** How long the root waits for the release the channel gives this install to arrive and verify. */
         private val BUNDLE_WAIT = 2.seconds
         private const val VIEW_SCROLL = "/view/scroll"
         private const val FLOW_MOUNT = "/_flow"
@@ -1894,22 +1826,16 @@ class FlowController(
         private const val SESSION_SUBJECT = "/subject"
         /** Where a surface reads the session scope. */
         private const val SESSION_MOUNT = "/_session"
-        /** No bundle is stored, shipped or served: nothing can be shown. */
+        private val SESSION_PATH = Regex("/_session((?:/[A-Za-z0-9_-]+)+)")
+        /** No release is kept, shipped or named: nothing can be shown. */
         const val BUNDLE_UNAVAILABLE = "BUNDLE_UNAVAILABLE"
         private const val APP_BUNDLE = "/bundle"
         /** Where a surface reads the app scope, and the account's leaves in it. */
         private const val APP_MOUNT = "/_app"
         private const val ACCOUNT = "/account"
-        /** How long what is saved of an account's session may be restored; whether it is still signed in is the sign-in service's answer. */
-        private val ACCOUNT_KEPT = 30.days
-        /**
-         * Saved-state keys: the live session, the kept stack and the session's last applied sequence,
-         * all forgotten when the session ends; and the host's request option, which is not part of it.
-         */
-        const val SAVED_SESSION = "orchel.session"
+        /** Saved-state keys, both forgotten when the person goes: whose the stack is (an opaque id, empty for nobody), and the stack. */
+        const val SAVED_PERSON = "orchel.person"
         const val SAVED_STACK = "orchel.stack"
-        const val SAVED_SEQUENCE = "orchel.sequence"
-        const val SAVED_SCENARIO = "host.scenario"
 
         /** How long the undo bar stays when touch exploration is off. */
         const val UNDO_MILLIS = 5_000L
@@ -1917,15 +1843,5 @@ class FlowController(
         /** How long a notice of what was done stays (Material's short snackbar), and one of what was not (its long one). */
         const val NOTICE_MILLIS = 4_000L
         const val NOTICE_LONG_MILLIS = 10_000L
-
-        /** The lifetime assumed when a session carries none (or a non-positive one): the fixture service's grant. */
-        const val DEFAULT_SESSION_SECONDS = 900
-
-        /**
-         * Ends a session locally a little before the service would (by a tenth of its lifetime, at
-         * most 30 s), so a request does not race the service's own expiry.
-         */
-        fun localLifetime(issuedSeconds: Int): Duration =
-            (issuedSeconds * 1_000L - min(30_000L, issuedSeconds * 100L)).milliseconds
     }
 }

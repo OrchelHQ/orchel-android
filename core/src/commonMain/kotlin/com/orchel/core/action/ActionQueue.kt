@@ -1,5 +1,6 @@
 package com.orchel.core.action
 
+import com.orchel.core.account.Person
 import com.orchel.core.diagnostics.AppEvent
 import com.orchel.core.diagnostics.DevelopmentCheckpoints
 import com.orchel.core.diagnostics.DevelopmentStage
@@ -19,7 +20,6 @@ import com.orchel.core.state.leafValid
 import com.orchel.core.transport.ActionClient
 import com.orchel.core.transport.FailureCode
 import com.orchel.core.transport.Fetched
-import com.orchel.core.transport.Session
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -291,14 +291,13 @@ data class ActionView(
  */
 class ActionQueue(
     private val client: ActionClient,
-    private val session: () -> Session?,
+    /** Whom the actions are for: the sign-in the shell is open for. */
+    private val person: () -> Person,
     private val scope: CoroutineScope,
     /** The session scope: which paths the trust zone writes, and their bounds. */
     private val sessionScope: () -> ScopeSchema?,
     private val diagnostics: DiagnosticsSink = NoopDiagnostics,
     private val mintKey: () -> String = ::idempotencyKey,
-    /** Reports a value-free finding against a load, as a rejected definition is reported. */
-    private val onFinding: suspend (Session, String, String) -> Unit = { _, _, _ -> },
 ) {
     private val lock = CoreLock()
     private val _view = MutableStateFlow(ActionView())
@@ -547,18 +546,14 @@ class ActionQueue(
                 publish(v.copy(pending = listOf(sent) + v.pending.drop(1)))
                 sent
             }
-            val session = session()
-            if (session == null) {
-                lock.withLock { if (gen == generation) failed(op, FailureCode.UNAUTHORIZED, null) }
-                continue
-            }
+            val person = person()
             when (op.kind) {
                 PendingInvocation.Kind.PREPARE -> {
-                    runPrepare(gen, session, op)
+                    runPrepare(gen, person, op)
                     continue
                 }
                 PendingInvocation.Kind.CONFIRM -> {
-                    runConfirm(gen, session, op)
+                    runConfirm(gen, person, op)
                     continue
                 }
                 else -> Unit
@@ -568,8 +563,8 @@ class ActionQueue(
                 lock.withLock { if (gen == generation) dropUndo(op) }
                 continue
             }
-            var result = send(session, op)
-            if (result is Fetched.Failed && result.code in RETRIED) result = send(session, op)
+            var result = send(person, op)
+            if (result is Fetched.Failed && result.code in RETRIED) result = send(person, op)
             val code = lock.withLock {
                 if (gen != generation) return
                 when (result) {
@@ -582,7 +577,7 @@ class ActionQueue(
                 }
             }
             if (code == null) answered(op.onSucceeded)
-            if (code != null && code != FailureCode.UNAUTHORIZED) reconcile(gen, emitReconciled = true)
+            if (code != null && !code.nobody) reconcile(gen, emitReconciled = true)
         }
     }
 
@@ -592,18 +587,17 @@ class ActionQueue(
         lock.withLock { hostAnswering = false }
     }
 
-    private suspend fun send(session: Session, op: PendingInvocation): Fetched<ActionAnswer> = when (op.kind) {
-        PendingInvocation.Kind.UNDO -> client.undo(session, ActionUndoRequest(lock.withLock { operations.getValue(op.target!!) }, op.key))
-        else -> client.invoke(session, ActionInvokeRequest(op.action.name, op.loadId, op.position, op.key, op.arguments))
+    private suspend fun send(person: Person, op: PendingInvocation): Fetched<ActionAnswer> = when (op.kind) {
+        PendingInvocation.Kind.UNDO -> client.undo(person, ActionUndoRequest(lock.withLock { operations.getValue(op.target!!) }, op.key))
+        else -> client.invoke(person, ActionInvokeRequest(op.action.name, op.loadId, op.position, op.key, op.arguments))
     }
 
     /** Prepare changes nothing, so a failure with no answer is simply asked once more. */
-    private suspend fun runPrepare(gen: Int, session: Session, op: PendingInvocation) {
+    private suspend fun runPrepare(gen: Int, person: Person, op: PendingInvocation) {
         val request = ActionPrepareRequest(op.action.name, op.loadId, op.position, op.arguments)
-        var result = client.prepare(session, request)
-        if (result is Fetched.Failed && result.code in RETRIED) result = client.prepare(session, request)
+        var result = client.prepare(person, request)
+        if (result is Fetched.Failed && result.code in RETRIED) result = client.prepare(person, request)
         val started = op.approval
-        var finding = false
         var failedCode: FailureCode? = null
         lock.withLock {
             if (gen != generation) return
@@ -613,31 +607,29 @@ class ActionQueue(
                 return
             }
             when (result) {
-                is Fetched.Ok -> finding = !prepared(op, started, result.value)
+                is Fetched.Ok -> prepared(op, started, result.value)
                 is Fetched.Failed -> {
                     failedCode = result.code
                     failed(op, result.code, result.refusal)
                 }
             }
         }
-        if (finding) onFinding(session, op.loadId, CONFIRMATION_VALUES)
         val code = failedCode
-        if (code != null && code != FailureCode.UNAUTHORIZED) reconcile(gen, emitReconciled = true)
+        if (code != null && !code.nobody) reconcile(gen, emitReconciled = true)
     }
 
     /**
-     * Under [lock]: [answer] opens the sheet, and false means it cannot: every declared value and no
+     * Under [lock]: [answer] opens the sheet, unless it cannot: every declared value and no
      * other, within the contract's bounds, or the person would approve something the declaration does
      * not say.
      */
-    private fun prepared(op: PendingInvocation, started: PendingApproval, answer: ActionPrepareAnswer): Boolean {
+    private fun prepared(op: PendingInvocation, started: PendingApproval, answer: ActionPrepareAnswer) {
         val v = _view.value
         val lines = started.confirmation.lines
         val whole = answer.values.keys == lines.mapTo(mutableSetOf()) { it.value } &&
             answer.values.values.all { it.length <= VALUE_LENGTH } && TICKET.matches(answer.confirmation)
         if (!whole) {
-            failed(op, FailureCode.REFUSED, CONFIRMATION_VALUES)
-            return false
+            return failed(op, FailureCode.REFUSED, CONFIRMATION_VALUES)
         }
         started.ticket = answer.confirmation
         started.key = null
@@ -658,17 +650,16 @@ class ActionQueue(
             ),
         )
         diagnostics.emit(AppEvent.ACTION_PREPARED)
-        return true
     }
 
     /** The approved transaction, sent with its ticket and key; only a check of an unknown outcome is not repeated by itself. */
-    private suspend fun runConfirm(gen: Int, session: Session, op: PendingInvocation) {
+    private suspend fun runConfirm(gen: Int, person: Person, op: PendingInvocation) {
         val started = checkNotNull(op.approval)
         val ticket = lock.withLock { started.ticket } ?: return dropConfirm(gen, op)
         val request = ActionConfirmRequest(op.action.name, op.loadId, ticket, op.key)
         val checking = lock.withLock { _view.value.approval is Approval.UnknownOutcome }
-        var result = client.confirm(session, request)
-        if (!checking && result is Fetched.Failed && result.code !in ANSWERED) result = client.confirm(session, request)
+        var result = client.confirm(person, request)
+        if (!checking && result is Fetched.Failed && result.code !in ANSWERED) result = client.confirm(person, request)
         var succeeded = false
         var reconciles = false
         lock.withLock {
@@ -683,7 +674,7 @@ class ActionQueue(
                     succeeded = true
                 }
                 is Fetched.Failed -> when {
-                    result.code == FailureCode.UNAUTHORIZED -> failed(op, result.code, result.refusal)
+                    result.code.nobody -> failed(op, result.code, result.refusal)
                     result.code !in ANSWERED -> {
                         // It may have happened. Never reported as failed, and nothing else may settle it.
                         val v = _view.value
@@ -742,9 +733,10 @@ class ActionQueue(
     /** Under [lock]: [op] was refused or failed twice. It is dropped with any undo behind it, what it did to its item is taken back, and an approval it belongs to ends. */
     private fun failed(op: PendingInvocation, code: FailureCode, refusal: String?) {
         if (op.approval != null && op.approval === approval) approval = null
-        if (code == FailureCode.UNAUTHORIZED) approval = null
+        val signedOut = code.nobody
+        if (signedOut) approval = null
         val v = _view.value
-        val pending = if (code == FailureCode.UNAUTHORIZED) emptyList() else v.pending.filterNot { it.id == op.id || it.target == op.id }
+        val pending = if (signedOut) emptyList() else v.pending.filterNot { it.id == op.id || it.target == op.id }
         val overlays = v.overlays.with(op, reversed = true)
         if (offered?.id == op.id) offered = null
         operations.remove(op.id)
@@ -752,7 +744,7 @@ class ActionQueue(
         val named = refusal?.takeIf(REFUSAL_CODE::matches)
         val declared = op.action.refused[named ?: code.name]
         val kind = when {
-            code == FailureCode.UNAUTHORIZED -> ActionNotice.Kind.SESSION_LOST
+            signedOut -> ActionNotice.Kind.SESSION_LOST
             code == FailureCode.UNDO_UNAVAILABLE -> ActionNotice.Kind.UNDO_UNAVAILABLE
             declared != null -> ActionNotice.Kind.REFUSED
             else -> ActionNotice.Kind.NOT_MADE
@@ -761,7 +753,7 @@ class ActionQueue(
             v.copy(
                 pending = pending,
                 overlays = overlays,
-                offer = v.offer.takeIf { it?.id != op.id && code != FailureCode.UNAUTHORIZED },
+                offer = v.offer.takeIf { it?.id != op.id && !signedOut },
                 notice = ActionNotice(kind, ++noticeSeq, declared),
                 approval = v.approval.takeIf { approval != null },
             ),
@@ -778,8 +770,7 @@ class ActionQueue(
 
     /** Reads the values and takes them unless the device already holds newer ones. */
     private suspend fun reconcile(gen: Int, emitReconciled: Boolean) {
-        val session = session() ?: return
-        val fetched = client.sessionState(session)
+        val fetched = client.sessionState(person())
         lock.withLock {
             if (gen != generation || fetched !is Fetched.Ok) return
             val v = _view.value
@@ -888,8 +879,8 @@ class ActionQueue(
          * happen. Any other failure leaves the outcome unknown.
          */
         private val ANSWERED: Set<FailureCode> = setOf(
-            FailureCode.REFUSED, FailureCode.HANDLE_INVALID, FailureCode.UNDO_UNAVAILABLE, FailureCode.INCOMPATIBLE,
-            FailureCode.UNAUTHORIZED, FailureCode.EGRESS_BLOCKED,
+            FailureCode.REFUSED, FailureCode.HANDLE_INVALID, FailureCode.UNDO_UNAVAILABLE,
+            FailureCode.UNAUTHORIZED, FailureCode.EGRESS_BLOCKED, FailureCode.NO_BACKEND, FailureCode.SIGN_IN_REQUIRED,
         )
 
         /** A ticket the trust zone voided: one more prepare, and a new Confirm from the person. */
@@ -911,3 +902,6 @@ class ActionQueue(
         }
     }
 }
+
+/** The sign-in the request was for is over, or there was none. */
+private val FailureCode.nobody: Boolean get() = this == FailureCode.UNAUTHORIZED || this == FailureCode.SIGN_IN_REQUIRED

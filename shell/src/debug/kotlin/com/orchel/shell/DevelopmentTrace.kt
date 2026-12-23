@@ -7,6 +7,7 @@ import androidx.compose.ui.draw.drawWithContent
 import com.orchel.core.action.DeclaredAction
 import com.orchel.core.bundle.BundleFinding
 import com.orchel.core.bundle.BundleRefusal
+import com.orchel.core.channel.ChannelFinding
 import com.orchel.core.diagnostics.*
 import com.orchel.core.profile.Finding
 import com.orchel.core.transport.FailureCode
@@ -26,7 +27,7 @@ internal class DevelopmentTrace(
     private var seq = 0
     private var loadCounter = 0
     private val approved = Finding.entries.map { it.name }.toSet() + BundleFinding.entries.map { it.name } +
-        FailureCode.entries.map { it.name } + ApprovedCodes.renderer + ApprovedCodes.denials +
+        FailureCode.entries.map { it.name } + ApprovedCodes.renderer + ChannelFinding.entries.map { it.name } +
         setOf("ARGUMENT_REQUIRED", "STATE_UNDECLARED", "UNRECOGNIZED", "VALUE_SHAPE", "TICKET_EXPIRED", "STATE_CHANGED")
 
     override fun emit(event: AppEvent, code: String?, loadId: String?) {

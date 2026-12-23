@@ -8,22 +8,26 @@ import com.orchel.core.bundle.BundleStore
 import com.orchel.core.bundle.BundleTrust
 import com.orchel.core.diagnostics.DiagnosticsSink
 import com.orchel.core.transport.BundleClient
-import com.orchel.core.transport.FindingReporter
+import com.orchel.core.transport.deviceLocale
 import java.io.File
 import java.io.IOException
 
 /**
  * The app's releases on this device (bundle-parts-device): a [BundleManager] over the SDK's own store
- * ([bundleStore]) and the release the app carries ([bundleBaseline]). The host passes its transport,
- * diagnostics and, for a hosted project, `BundleTrust.fromPins(<its signing/keys.json>)`; never a path.
+ * ([bundleStore]) and the release the app carries ([bundleBaseline]), choosing each screen's layout by
+ * the device's own locale, which it sends nowhere. The host passes its transport, diagnostics and, for a
+ * hosted project, `BundleTrust.fromPins(<its signing/keys.json>)`; never a path. [profile] is the
+ * project's release profile; left out, it is the baseline's.
  */
 fun bundleManager(
     context: Context,
     client: BundleClient,
-    reporter: FindingReporter,
     diagnostics: DiagnosticsSink,
     trust: BundleTrust = BundleTrust.development(),
-): BundleManager = BundleManager(client, bundleStore(context), reporter, diagnostics, trust = trust, baseline = bundleBaseline(context))
+    profile: String? = null,
+): BundleManager = BundleManager(
+    client, bundleStore(context), diagnostics, trust = trust, baseline = bundleBaseline(context), profile = profile, locale = { deviceLocale() },
+)
 
 /**
  * The SDK's store, `noBackupFilesDir/orchel/bundles/`: app-private, not a cache the system may purge,

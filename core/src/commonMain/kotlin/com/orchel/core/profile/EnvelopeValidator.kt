@@ -12,7 +12,6 @@ import com.orchel.core.protocol.BindingType
 import com.orchel.core.protocol.CompositionEnvelope
 import com.orchel.core.protocol.A2ui
 import com.orchel.core.protocol.FlowDocument
-import com.orchel.core.protocol.SessionContract
 import com.orchel.core.state.ScopeSet
 import com.orchel.core.state.DataClass
 import com.orchel.core.state.StatePaths
@@ -142,11 +141,10 @@ enum class Finding {
 }
 
 /**
- * What the device knows about its session when it validates a definition: the reference it was
- * issued, the sequence of the last definition it applied (0 before any) and the contract the
- * service agreed to at session open.
+ * What the device holds a definition to beyond this build's own rules: the reference of the sign-in it
+ * was composed for and the sequence of the last definition applied under it (0 before any).
  */
-data class SessionContext(val ref: String, val lastSequence: Int, val contract: SessionContract)
+data class SessionContext(val ref: String, val lastSequence: Int)
 
 data class Verdict(val findings: List<Finding>) {
     val accepted: Boolean get() = findings.isEmpty()
@@ -182,9 +180,8 @@ object EnvelopeValidator {
     private val sessionRefPattern = Regex("^sr_[A-Za-z0-9_-]{16,64}$")
 
     /**
-     * With a [session], the compatibility declaration is checked against the session's contract,
-     * then the session reference and sequence; without one, against the compiled-in profile only
-     * (the reference validator does the same for goldens outside any session). Without a [flow], a
+     * The compatibility declaration is checked against what this build compiles; with a [session], the
+     * sign-in's reference and sequence follow. Without a [flow], a
      * navigate's handle is not checked here; the device refuses the navigate on tap
      * (`FLOW_TARGET_UNKNOWN`). An event that is no built-in must be one of the bundle's [actions].
      */
@@ -203,7 +200,7 @@ object EnvelopeValidator {
             return Verdict.of(Finding.ENVELOPE_SCHEMA)
         }
 
-        val expected = session?.contract ?: BaseProfile.contract
+        val expected = BaseProfile.declaration
         val compat = buildList {
             if (envelope.compatibility.protocol != expected.protocol) add(Finding.COMPAT_PROTOCOL)
             if (envelope.compatibility.catalogId != expected.catalogId) add(Finding.COMPAT_CATALOG)
@@ -212,7 +209,6 @@ object EnvelopeValidator {
         if (compat.isNotEmpty()) return Verdict(compat)
         if ((envelope.compatibility.state ?: 1) > scopes.version) return Verdict.of(Finding.STATE_VERSION)
         if (session != null) {
-            if (envelope.envelope != session.contract.envelope) return Verdict.of(Finding.ENVELOPE_SCHEMA)
             if (envelope.session != session.ref) return Verdict.of(Finding.SESSION_MISMATCH)
             if (envelope.sequence <= session.lastSequence) return Verdict.of(Finding.SEQUENCE_STALE)
         }

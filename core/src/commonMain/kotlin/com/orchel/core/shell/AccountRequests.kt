@@ -19,16 +19,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * The accounts of an app that has them (backend-sign-in), given by the host to the shell; the same
- * [session] goes to the transport. Without one the shell signs nobody in by itself.
- */
-class ShellAccounts(
-    val session: AccountSession,
-    /** The Google sheet, from the optional `account-google` module; null where the app has none. */
-    val google: ProviderSignIn? = null,
-)
-
-/**
  * What a surface can show of the account: whether one request is being made, why the last did not go
  * through, who is signed in, as what, and for how many more seconds the service would refuse another code.
  */
@@ -48,15 +38,20 @@ data class AccountView(
  * Who is signed in changes through [AccountSession.state], which the shell follows.
  */
 class AccountRequests(
-    private val accounts: ShellAccounts,
+    private val session: AccountSession,
+    /** The Google sheet, from the optional `account-google` module; null where the app has none. */
+    private val google: ProviderSignIn?,
     private val scope: CoroutineScope,
     private val diagnostics: DiagnosticsSink,
 ) {
     private val _view = MutableStateFlow(AccountView())
     val view: StateFlow<AccountView> = _view.asStateFlow()
 
-    private val session get() = accounts.session
     private var waiting: Job? = null
+
+    /** Whether the person asked for their sign-in to end, by a request that was not refused; until somebody is signed in. */
+    var leaving = false
+        private set
 
     /** The newest request; an older one's answer is not shown. */
     private var made = 0
@@ -82,17 +77,17 @@ class AccountRequests(
                 val code = typed(request.codePath) ?: return incomplete()
                 make { session.signInWithCode(email, code) }
             }
-            AccountRequest.SignInWithGoogle -> make { session.signInWithGoogle(accounts.google) }
+            AccountRequest.SignInWithGoogle -> make { session.signInWithGoogle(google) }
             AccountRequest.SignInAsGuest -> make { session.signInAsGuest() }
-            AccountRequest.SignOut -> make { session.signOut(); AccountAnswer.Ok(Unit) }
-            AccountRequest.SignOutEverywhere -> make { session.signOutEverywhere() }
+            AccountRequest.SignOut -> leave { session.signOut(); AccountAnswer.Ok(Unit) }
+            AccountRequest.SignOutEverywhere -> leave { session.signOutEverywhere() }
         }
     }
 
     /** The person approved the sheet. */
     fun confirmDelete() {
         if (!_view.value.confirmingDelete || _view.value.busy) return
-        make { session.delete() }
+        leave { session.delete() }
     }
 
     fun cancelDelete() {
@@ -102,10 +97,16 @@ class AccountRequests(
     /** Who is signed in now; a change of it ends what was said before it. */
     fun signedIn(state: AccountState) {
         val present = state as? AccountState.Present
+        if (present != null) leaving = false
         _view.update { it.copy(signedIn = present != null, guest = present?.guest == true, code = null, confirmingDelete = false) }
     }
 
     private fun incomplete() = refused(AccountAnswer.Refused(AccountCode.REQUEST_INVALID))
+
+    private fun leave(request: suspend () -> AccountAnswer<*>) {
+        leaving = true
+        make { request().also { if (it is AccountAnswer.Refused) leaving = false } }
+    }
 
     private fun make(request: suspend () -> AccountAnswer<*>) {
         val mine = ++made

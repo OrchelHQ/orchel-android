@@ -152,9 +152,9 @@ private fun ShellContent(shell: FlowShell, copy: ShellCopy, modifier: Modifier) 
     val layout by shell.panes.collectAsStateWithLifecycle()
     // System back pops the top surface, or closes the pane open beside a list; at the root it is the host's own back.
     BackHandler(enabled = entries.size > 1) { shell.back() }
-    // The screen stops when the device sleeps, and the expiry timer may have stalled meanwhile:
-    // check the session's deadline before anything private is shown again.
-    LifecycleEventEffect(Lifecycle.Event.ON_START) { shell.checkLocalExpiry() }
+    // The channel is read and the backend woken when the person comes back after a while (device-composes).
+    LifecycleEventEffect(Lifecycle.Event.ON_START) { shell.onForeground() }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { shell.onBackground() }
 
     // The action bar lies over the surfaces' foot, above what they keep pinned there (a Scaffold's
     // bottom or bar, U22), so it never covers a pinned Save button nor moves the surface under it.
@@ -263,9 +263,9 @@ private fun RootScreen(shell: FlowShell, copy: ShellCopy, root: StackEntry?, pan
     if (state.status == ShellStatus.Unavailable) return UnavailableState(copy, onBack = null)
     // A root this build cannot draw (native-components): the same page, asking for the app's update.
     if (state.status is ShellStatus.UpdateRequired) return UpdateRequiredState(copy)
-    // A refresh of the surface on screen is drawn over it, not above it, so the surface doesn't move.
+    // A load of the surface on screen, or of the data its layout waits for, is drawn over it, not above it, so the surface doesn't move.
     val refreshing = state.status == ShellStatus.Loading && state.rootVisible && root != null
-    if (!refreshing) StatusLine(state.status, state.rootVisible, copy, onRetry = shell::retry.takeIf { state.subject != null || state.status is ShellStatus.Fallback })
+    if (!refreshing) StatusLine(state.status, copy, onRetry = shell::retry)
     if (state.rootVisible && root != null) {
         val scroll = shell.rootScroll
         LaunchedEffect(scroll) {
@@ -286,25 +286,27 @@ private fun RootScreen(shell: FlowShell, copy: ShellCopy, root: StackEntry?, pan
 }
 
 /**
- * An entry above the root: its own status, and its surface once committed. Back is the template's
+ * An entry above the root: its surface, whole or its layout alone (device-composes), and its own status over it. Back is the template's
  * own back action, system back, or the native button shown when the surface could not be.
  */
 @Composable
 private fun RouteScreen(view: RouteViewModel, route: String, shell: FlowShell, copy: ShellCopy, pane: SizeClass?, backable: Boolean) {
     val status by view.status.collectAsStateWithLifecycle()
+    val visible by view.visible.collectAsStateWithLifecycle()
     val reloading by view.reloading.collectAsStateWithLifecycle()
     // A screen that is off for now (screen-availability): a page of its own, not a fault, with Back where the stack has one.
     if (status == RouteStatus.Unavailable) return UnavailableState(copy, onBack = { shell.back(); Unit }.takeIf { backable })
     // A screen this build cannot draw (native-components): the page asks for the update; system back still leaves it.
     if (status is RouteStatus.UpdateRequired) return UpdateRequiredState(copy)
-    // A refresh of the surface on screen is drawn over it ([RefreshBar]), not above it, so the surface doesn't move.
+    // A load of what is on screen is drawn over it ([RefreshBar]), not above it, so the surface doesn't move.
+    val filling = status == RouteStatus.Loading && visible
     val refreshing = status == RouteStatus.Ready && reloading
-    val waiting = status == RouteStatus.Loading
+    val waiting = status == RouteStatus.Loading && !visible
     val text = when (val s = status) {
-        RouteStatus.Loading -> copy.loading
+        RouteStatus.Loading -> copy.loading.takeIf { waiting }
         RouteStatus.Ready -> null
         is RouteStatus.Failure -> copy.routeFailure(route, s.code)
-        is RouteStatus.Unsupported -> copy.routeUnsupported(route, s.code)
+        is RouteStatus.Unsupported -> copy.unsupportedLine(s.code, route)
         RouteStatus.Unavailable, is RouteStatus.UpdateRequired -> null // drawn above, as their own page
     }
     val tokens = LocalOrchelTokens.current
@@ -324,10 +326,10 @@ private fun RouteScreen(view: RouteViewModel, route: String, shell: FlowShell, c
                 modifier = Modifier.weight(1f).semantics { contentDescription = "Status: $text" },
             )
             if (status is RouteStatus.Failure) ChromeButton(copy.retry, view::retry)
-            if (!waiting && backable) ChromeButton(copy.back) { shell.back() }
+            if (!waiting && !visible && backable) ChromeButton(copy.back) { shell.back() }
         }
     }
-    if (status == RouteStatus.Ready) {
+    if (visible) {
         Box(Modifier.fillMaxWidth()) {
             OrchelSurface(
                 renderer = shell.renderer,
@@ -337,13 +339,13 @@ private fun RouteScreen(view: RouteViewModel, route: String, shell: FlowShell, c
                 scrollState = view.scroll,
                 pane = pane,
             )
-            if (refreshing) RefreshBar(copy.refreshing, Modifier.align(Alignment.TopCenter))
+            if (refreshing || filling) RefreshBar(if (filling) copy.loading else copy.refreshing, Modifier.align(Alignment.TopCenter))
         }
     }
 }
 
 /**
- * A refresh in progress (design-foundations): a thin indeterminate bar over the top edge of the
+ * A load in progress (design-foundations): a thin indeterminate bar over the top edge of the
  * surface it refreshes, taking no layout space, so the surface stays where it is. On a surface drawn
  * from the window's top it sits below the status bar, as the surface's content does; it reads as the
  * status ([ShellTags.STATUS]).
@@ -365,14 +367,13 @@ private fun RefreshBar(text: String, modifier: Modifier) {
 }
 
 @Composable
-private fun StatusLine(status: ShellStatus, rootVisible: Boolean, copy: ShellCopy, onRetry: (() -> Unit)?) {
+private fun StatusLine(status: ShellStatus, copy: ShellCopy, onRetry: () -> Unit) {
     val text = when (status) {
         ShellStatus.SessionRequired -> copy.sessionRequired
-        ShellStatus.Loading -> if (rootVisible) copy.refreshing else copy.loading
+        ShellStatus.Loading -> copy.loading
         ShellStatus.Ready -> null
         is ShellStatus.Failure -> copy.failure(status.code)
-        is ShellStatus.Unsupported -> copy.unsupported(status.code)
-        is ShellStatus.Fallback -> copy.fallback(status.code)
+        is ShellStatus.Unsupported -> copy.unsupportedLine(status.code)
         ShellStatus.Unavailable, is ShellStatus.UpdateRequired -> null // drawn by [RootScreen] as their own page
     }
     val tokens = LocalOrchelTokens.current
@@ -389,14 +390,14 @@ private fun StatusLine(status: ShellStatus, rootVisible: Boolean, copy: ShellCop
                 text,
                 style = tokens.wire.bodySmall,
                 color = when (status) {
-                    is ShellStatus.Failure, is ShellStatus.Unsupported, is ShellStatus.Fallback -> colors.status.error.text
+                    is ShellStatus.Failure, is ShellStatus.Unsupported -> colors.status.error.text
                     else -> colors.text.sub
                 },
                 modifier = Modifier.weight(1f).semantics { contentDescription = "Status: $text" },
             )
         }
-        // Retry after a transient failure or from the fallback; unsupported content would fail the same way again.
-        if ((status is ShellStatus.Failure || status is ShellStatus.Fallback) && onRetry != null) {
+        // Retry after a transient failure; unsupported content would fail the same way again.
+        if (status is ShellStatus.Failure) {
             ChromeButton(copy.retry, onRetry)
         }
     }

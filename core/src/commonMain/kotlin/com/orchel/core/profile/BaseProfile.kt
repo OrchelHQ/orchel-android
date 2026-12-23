@@ -7,9 +7,9 @@ import com.orchel.core.plugin.DeviceEvents
 import com.orchel.core.plugin.PluginName
 import com.orchel.core.protocol.BundleRef
 import com.orchel.core.protocol.ClientAdvertisement
+import com.orchel.core.protocol.CompatibilityDeclaration
 import com.orchel.core.protocol.CompositionEnvelope
 import com.orchel.core.protocol.SdkInfo
-import com.orchel.core.protocol.SessionContract
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -81,7 +81,7 @@ object BaseProfile {
         val defaultRecipes: Map<String, PackRecipe> = own?.defaultRecipes.orEmpty()
         val mediaOrigins: List<String> = own?.mediaOrigins ?: BaseCatalogRules.mediaOrigins
         val linkOrigins: List<String> = own?.linkOrigins ?: BaseCatalogRules.linkOrigins
-        val contract = SessionContract(ENVELOPE_FORMAT, PROTOCOL, catalogId, THEME)
+        val declaration = CompatibilityDeclaration(PROTOCOL, catalogId, THEME)
         val twoWayDestinations: Map<String, ValueType> = twoWay.associate { it.destination to it.valueType }
         val listDestinations = destinationsWhere { it is PropertyRule.ListBinding }
         /** List bindings whose items are strings. */
@@ -174,21 +174,13 @@ object BaseProfile {
     }
 
     /**
-     * What this build advertises when a session opens (session-envelope-and-negotiation): the one
-     * format, protocol, catalog and theme compiled in, the built-in events the shell handles, the
-     * effect classes it honours (an app's own actions are declared by its bundle, under them), and
-     * the bundle it has active, if any. The [theme] is the identity of the pack the device draws
-     * with (style-packs, decision 6), for negotiation only; a device with no bundle's pack names the
-     * base preset. The [locale] is the device's BCP 47 tag (screen-selectors), gathered by the
-     * transport; null leaves it out, and the session opens all the same. The [features] are the
-     * optional runtime features compiled in (canonical-layouts: `panes`).
+     * What this build supports, which a release's requirements are judged against on the phone
+     * ([com.orchel.core.bundle.ReleaseFit], [com.orchel.core.channel.ReleaseSelection]): the one format,
+     * protocol, catalog and theme compiled in, the built-in events the shell handles, the effect classes
+     * it honours (an app's own actions are declared by its bundle, under them), the optional runtime
+     * [features] and the plugins the host installed. Sent nowhere.
      */
-    fun advertisement(
-        bundle: BundleRef? = null,
-        theme: String = THEME,
-        locale: String? = null,
-        installed: Set<PluginName> = installedPlugins,
-    ): ClientAdvertisement = ClientAdvertisement(
+    fun advertisement(theme: String = THEME, installed: Set<PluginName> = installedPlugins): ClientAdvertisement = ClientAdvertisement(
         envelopes = listOf(ENVELOPE_FORMAT),
         protocols = listOf(PROTOCOL),
         catalog = catalogId,
@@ -197,8 +189,6 @@ object BaseProfile {
         actions = advertisedActions(installed),
         effects = honouredEffects.map { it.name.lowercase() },
         sdk = SdkInfo(PLATFORM_NAME, SDK_VERSION),
-        activeBundle = bundle,
-        locale = locale,
         features = features,
         plugins = advertisedPlugins(installed),
     )
@@ -230,13 +220,6 @@ object BaseProfile {
     /** `panes` (canonical-layouts): this build draws a flow's list-detail and supporting panes. */
     const val FEATURE_PANES = "panes"
 
-    /**
-     * `environment` (device-counts): this build reads the session contract's `environment`. A
-     * composition server names it only to a build that advertises this, since an older build's
-     * strict parsing refuses a contract with a key it does not know. No bundle requires it.
-     */
-    const val FEATURE_ENVIRONMENT = "environment"
-
     /** `flow.switch` (tab-routes): this build follows a flow edge's `mode: "switch"`, popping to the root before it pushes. */
     const val FEATURE_FLOW_SWITCH = "flow.switch"
 
@@ -250,18 +233,16 @@ object BaseProfile {
     const val FEATURE_ACCOUNTS = "accounts"
 
     /**
-     * `availability` (screen-availability): this build reads the session contract's `off`, keeps a route
-     * that is off closed and answers a load refused `ROUTE_OFF`. A composition server sends `off` only
-     * to a build that advertises this (the contract is parsed strictly), and a bundle whose flow carries
-     * an availability rule requires it.
+     * `availability` (screen-availability): this build judges the availability rules of a release and
+     * keeps a route that is off closed. A bundle whose flow carries one requires it.
      */
     const val FEATURE_AVAILABILITY = "availability"
 
     /** The optional runtime features this build supports, which it advertises and a bundle's `requires.features` is checked against. */
-    val features: List<String> = listOf(FEATURE_PANES, FEATURE_ENVIRONMENT, FEATURE_FLOW_SWITCH, FEATURE_FLOW_REPLACE, FEATURE_ACCOUNTS, FEATURE_AVAILABILITY)
+    val features: List<String> = listOf(FEATURE_PANES, FEATURE_FLOW_SWITCH, FEATURE_FLOW_REPLACE, FEATURE_ACCOUNTS, FEATURE_AVAILABILITY)
 
-    /** The contract a service that supports exactly this profile answers with. */
-    val contract: SessionContract get() = rules.contract
+    /** The protocol, catalog and theme every definition this build draws declares. */
+    val declaration: CompatibilityDeclaration get() = rules.declaration
     const val ROOT_COMPONENT_ID = "root"
     const val REFRESH_EVENT = "surface.refresh"
     /** Push a route of the active flow, with a load-scoped handle exactly when the route takes one (state-scopes-and-flow). */

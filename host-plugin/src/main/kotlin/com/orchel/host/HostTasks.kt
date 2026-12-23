@@ -1,5 +1,7 @@
 package com.orchel.host
 
+import groovy.json.JsonException
+import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 import java.io.File
 import java.security.MessageDigest
@@ -14,6 +16,7 @@ import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
@@ -140,6 +143,42 @@ abstract class WriteOrchelBuild : DefaultTask() {
         }
         val out = outputDir.get().asFile.apply { deleteRecursively() }.resolve("orchel").apply { mkdirs() }
         out.resolve("build.json").writeText(buildInfo.get())
+    }
+}
+
+/**
+ * What a development build is told of its project (store-hosts), as the asset `orchel/development.json`:
+ * the `profile` whose channel it reads, since it may carry no baseline to take it from, and `testPeople`,
+ * the names the app's backend definitions give a development runtime (`auth.subjects`), in their order
+ * and once each, for the host's own strip to offer. Written for a debuggable build without inputs and no
+ * other, so a store build names nobody. A definition that does not read is the backend's own checks' to
+ * report.
+ */
+@DisableCachingByDefault(because = "Writes one small file")
+abstract class WriteDevelopment : DefaultTask() {
+    @get:Input
+    @get:Optional
+    abstract val profile: Property<String>
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NAME_ONLY)
+    abstract val backends: ConfigurableFileCollection
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun write() {
+        val people = backends.files.sortedBy { it.name }.flatMap { file ->
+            val definition = try {
+                JsonSlurper().parse(file) as? Map<*, *>
+            } catch (_: JsonException) {
+                null
+            }
+            ((definition?.get("auth") as? Map<*, *>)?.get("subjects") as? List<*>).orEmpty().filterIsInstance<String>()
+        }.distinct()
+        val out = outputDir.get().asFile.apply { deleteRecursively() }.resolve("orchel").apply { mkdirs() }
+        out.resolve("development.json").writeText(JsonOutput.toJson(mapOf("profile" to profile.orNull, "testPeople" to people)))
     }
 }
 

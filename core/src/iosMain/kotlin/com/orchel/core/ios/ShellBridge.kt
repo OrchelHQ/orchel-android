@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalForeignApi::class, ExperimentalCoroutinesApi::class, ExperimentalUuidApi::class)
+@file:OptIn(ExperimentalForeignApi::class, ExperimentalCoroutinesApi::class)
 
 package com.orchel.core.ios
 
@@ -7,6 +7,8 @@ import com.orchel.core.account.AccountOrigin
 import com.orchel.core.account.AccountSession
 import com.orchel.core.account.HttpAccountClient
 import com.orchel.core.account.KeptAccount
+import com.orchel.core.account.PeopleSource
+import com.orchel.core.account.SilentGuests
 import com.orchel.core.action.ActionNotice
 import com.orchel.core.action.ActionView
 import com.orchel.core.action.Approval
@@ -18,12 +20,13 @@ import com.orchel.core.platform.OrchelStorage
 import com.orchel.core.bundle.BundleTrust
 import com.orchel.core.bundle.ReleaseFit
 import com.orchel.core.diagnostics.AppEvent
+import com.orchel.core.development.DevelopmentOnly
+import com.orchel.core.development.DevelopmentPeople
 import com.orchel.core.diagnostics.DiagnosticsSink
 import com.orchel.core.icons.ReleaseIcons
 import com.orchel.core.pack.ResolvedPack
 import com.orchel.core.platform.PlatformFile
 import com.orchel.core.shell.AccountView
-import com.orchel.core.shell.ShellAccounts
 import com.orchel.core.shell.FlowController
 import com.orchel.core.shell.InvocationWait
 import com.orchel.core.shell.PaneLayout
@@ -41,7 +44,7 @@ import com.orchel.core.state.WindowSize
 import com.orchel.core.transport.FailureCode
 import com.orchel.core.transport.HttpCall
 import com.orchel.core.transport.HttpExchange
-import com.orchel.core.transport.HttpFixtureTransport
+import com.orchel.core.transport.HttpAppTransport
 import com.orchel.core.transport.HttpOutcome
 import com.orchel.core.transport.EgressLedger
 import com.orchel.core.transport.RecordedExchange
@@ -49,8 +52,6 @@ import kotlin.coroutines.resume
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.nanoseconds
-import kotlin.uuid.ExperimentalUuidApi
-import kotlin.uuid.Uuid
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.usePinned
@@ -66,7 +67,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -191,11 +191,36 @@ class SwiftAccountKeeping(private val swift: ShellAccountKeeping) : AccountKeepi
 }
 
 /**
- * An app with accounts (backend-sign-in): where they are, `https` or, in a debug build ([local]),
- * `http` at a loopback name, and the Keychain item that keeps the device's token. Provider sign-in
- * (Google, Sign in with Apple) is not offered on iOS yet: asking for it answers `PROVIDER_UNAVAILABLE`.
+ * Where the app's people come from (device-composes; the core's [PeopleSource]): the app's own accounts
+ * ([ShellAccounts]), or a test person of a development runtime ([ShellDevelopmentPeople]).
  */
-class ShellAccountSetup(val origin: String, val local: Boolean, val keeping: ShellAccountKeeping)
+sealed class ShellPeople
+
+/**
+ * An app with accounts (backend-sign-in): where they are, `https` or, in a debug build ([local]),
+ * `http` at a loopback name, and the Keychain item that keeps the device's token. With [silentGuests]
+ * the first screen that has data makes one guest, and a restart finds the same one, unless the app's
+ * release has a sign-in screen (its flow's `signedOut`), which then opens instead: so a host may give
+ * it for any app with accounts. Provider sign-in (Google, Sign in with Apple) is not offered on iOS yet: asking for it
+ * answers `PROVIDER_UNAVAILABLE`.
+ */
+class ShellAccounts(val origin: String, val local: Boolean, val keeping: ShellAccountKeeping, val silentGuests: Boolean) : ShellPeople()
+
+/**
+ * **Development only; never in an app that ships.** A named test person of a runtime started for
+ * development on this computer ([DevelopmentPeople]): [origin] is the app's backend at a loopback name,
+ * and any other is refused with an exception. Keep it inside `#if DEBUG`. [signIn] says who is signed
+ * in, before the shell starts or at any time after.
+ */
+@OptIn(DevelopmentOnly::class)
+class ShellDevelopmentPeople(origin: String, http: ShellHttp) : ShellPeople() {
+    /** What it asked for, by destination and path. */
+    val egress = EgressLedger()
+    internal val source = DevelopmentPeople(origin, RecordedExchange(Exchange(http), egress))
+
+    /** [subject], a test person of the runtime's own data, is signed in from now on. */
+    fun signIn(subject: String) = source.signIn(subject)
+}
 
 /** Value-free events, as Swift counts them: an approved event code, and a code or load id when the event has one. */
 interface ShellDiagnostics {
@@ -208,9 +233,9 @@ interface ShellSubscription {
 }
 
 /**
- * The clock and timer the session's local lifetime is kept on, as Android's `FlowShell` takes `now`
- * and `expiryTimer`: by default the device's continuous time and the main dispatcher's delay. A test
- * gives its own, so an expiry fires when the test says, not after the session's real lifetime.
+ * The clock and timer the shell reads its channel by, as Android's `FlowShell` takes `now` and `wait`:
+ * by default the device's continuous time and the main dispatcher's delay. A test gives its own, so the
+ * next reading comes when the test says.
  */
 interface ShellClock {
     /** Milliseconds on a clock that keeps counting in deep sleep; only differences are read. */
@@ -232,27 +257,30 @@ object ShellTrust {
 }
 
 /**
- * The root's status and session, flattened. [status] is `SESSION_REQUIRED`, `LOADING`, `READY`, `FAILURE`,
- * `UNSUPPORTED`, `FALLBACK` or `UNAVAILABLE` (screen-availability: the root's route is off; the shell
- * draws its "not available right now" state and asks no load); [code] the failure's. An `UNAVAILABLE`
- * whose [code] is `update-required` (native-components, D5) is a root screen naming components this build
- * lacks: the shell draws "Update the app to use this" with the App Store link; the core has already
- * reported `SCREEN_UPDATE_REQUIRED`, so the shell does not again.
- */
-/**
  * A picture the active release carries (release-pictures): its [type] (`image/png`, `image/jpeg` or
  * `image/webp`), its [scale] in pixels per point, and the whole picture's [sha256], which keys a cache
  * and asks for its bytes ([ShellBridge.pictureBytes]).
  */
 class ShellPictureView(val type: String, val scale: Int, val sha256: String)
 
+/**
+ * The root's status and whom the shell is open for, flattened. [status] is `SESSION_REQUIRED`, `LOADING`,
+ * `READY`, `FAILURE`, `UNSUPPORTED` or `UNAVAILABLE` (screen-availability: the root's route is off; the
+ * shell draws its "not available right now" state and asks no load); [code] the failure's. An `UNAVAILABLE`
+ * whose [code] is `update-required` (native-components, D5) is a root screen naming components this build
+ * lacks: the shell draws "Update the app to use this" with the App Store link; the core has already
+ * reported `SCREEN_UPDATE_REQUIRED`, so the shell does not again.
+ *
+ * With [rootVisible] the root's surface is in the renderer, whole or its layout alone: any [status] but
+ * `UNAVAILABLE` is then said over it, never in its place (device-composes): a layout shows while its data
+ * is `LOADING`, and after a `FAILURE`, with a message and retry.
+ */
 class ShellStateView(
     val status: String,
     val code: String?,
+    /** Whom the shell is open for: an account's opaque id; null for nobody. */
     val subject: String?,
-    val contract: String?,
     val bundle: String?,
-    val scenario: String?,
     val rootVisible: Boolean,
     val depth: Int,
 )
@@ -263,6 +291,8 @@ class ShellStateView(
  * shell draws its "not available right now" state with back, and no load is asked). An `UNAVAILABLE` whose
  * [code] is `update-required` (native-components, D5) is a screen naming components this build lacks:
  * "Update the app to use this" with the App Store link and back, no load, already reported by the core.
+ * With [visible] the entry's surface is in the renderer, whole or its layout alone, and [status] is said
+ * over it, as the root's is.
  */
 class ShellEntryView(
     val id: String,
@@ -270,6 +300,7 @@ class ShellEntryView(
     val surfaceId: String,
     val status: String,
     val code: String?,
+    val visible: Boolean,
     val reloading: Boolean,
     val stale: Boolean,
 )
@@ -326,17 +357,21 @@ class ShellAccountView(
 )
 
 /**
- * One flow on iOS: the [FlowController] over the core's HTTP clients ([HttpFixtureTransport]) through
- * Swift's [http], drawing into Swift's [sink]. Construct it, [watch] what the screen draws, then [start].
- * An app with accounts gives [ShellAccountSetup]: the core's account flow then runs as on Android (sign-in
- * by emailed code or as a guest, renewal, sign-out, deletion), its token kept in Swift's Keychain item;
- * an account event asking for a provider answers `PROVIDER_UNAVAILABLE`.
+ * One flow on iOS: the [FlowController] over the core's one way out ([HttpAppTransport]) through Swift's
+ * [http], drawing into Swift's [sink]. Construct it, watch what the screen draws, then [start]; tell it
+ * when the app comes to the front and leaves it ([onForeground], [onBackground]). An app that signs
+ * people in gives [ShellPeople]: with [ShellAccounts] the core's account flow runs as on Android (sign-in
+ * by emailed code or as a guest, renewal, sign-out, deletion), its token kept in Swift's Keychain item.
  */
 class ShellBridge internal constructor(
-    /** The fixture service's origin, `scheme://host[:port]`. */
-    origin: String,
-    /** The Registry's origin; null fetches no bundle. */
+    /** The app's backend, `scheme://host[:port]`; null for an app without one, whose screens with data say so. */
+    backend: String?,
+    /** The Registry's origin, where the app's channel and releases come from; null runs the app on its baseline alone. */
     registry: String?,
+    /** The environment whose channel the app follows: `development`, `staging` or `production`. */
+    environment: String,
+    /** The project's release profile, as the Registry names it; null takes the baseline's. */
+    profile: String?,
     http: ShellHttp,
     sink: ShellSink,
     saved: ShellSavedState,
@@ -353,83 +388,62 @@ class ShellBridge internal constructor(
     baselineDirectory: String?,
     /** The pack drawn before a bundle with one is active. */
     fallbackPack: ResolvedPack,
-    scenario: String?,
-    /** The device's locale as one BCP 47 tag; null sends none. */
+    /** The device's locale as one BCP 47 tag, by which a release may choose a screen's layout; never sent. Null matches no rule on it. */
     locale: String?,
     diagnostics: ShellDiagnostics?,
     /** Told when an activated bundle changes the theme (FR-K-18): the new pack's id and resolved JSON, as [ShellSink.activate] gives them. */
     onThemeChanged: (String, String) -> Unit,
-    /** The app's accounts; null for an app without them, whose shell signs nobody in by itself. */
-    accounts: ShellAccountSetup?,
+    /** Where the app's people come from; null for an app that signs nobody in. */
+    people: ShellPeople?,
+    /**
+     * A hosted project's signing pins, the text of its `signing/keys.json` ([BundleTrust.fromPins], checked
+     * first with [ShellTrust.check]): channels and releases then verify under those keys only. Null trusts
+     * the development key.
+     */
+    signingPins: String?,
+    /** The shell's clock and timer; null for the device's own. */
+    clock: ShellClock?,
+    /** The device capabilities Swift installed (device-capabilities); one per name, a second of a name is ignored. */
+    plugins: List<ShellPlugin>,
     /** Where the shell runs: the main thread, dispatching at once when already on it, as Android's `viewModelScope`. A test gives its own. */
     main: CoroutineDispatcher,
     /** Where the bundle is read and verified, off the main thread. A test gives its own. */
     bundleWork: CoroutineDispatcher,
-    /**
-     * A hosted project's signing pins, the text of its `signing/keys.json` ([BundleTrust.fromPins], checked
-     * first with [ShellTrust.check]): bundles then verify under those keys only. Null trusts the development key.
-     */
-    signingPins: String? = null,
-    /** The session's clock and expiry timer; null for the device's own. */
-    clock: ShellClock? = null,
-    /** The device capabilities Swift installed (device-capabilities); one per name, a second of a name is ignored. */
-    plugins: List<ShellPlugin> = emptyList(),
 ) {
-    /** As below, with the [plugins] Swift installed (device-capabilities). */
     constructor(
-        origin: String,
+        backend: String?,
         registry: String?,
+        environment: String,
+        profile: String?,
         http: ShellHttp,
         sink: ShellSink,
         saved: ShellSavedState,
         bundleDirectory: String?,
         baselineDirectory: String?,
         fallbackPack: ResolvedPack,
-        scenario: String?,
         locale: String?,
         diagnostics: ShellDiagnostics?,
         onThemeChanged: (String, String) -> Unit,
-        accounts: ShellAccountSetup?,
+        people: ShellPeople?,
         signingPins: String?,
         clock: ShellClock?,
         plugins: List<ShellPlugin>,
     ) : this(
-        origin, registry, http, sink, saved, bundleDirectory, baselineDirectory, fallbackPack, scenario, locale, diagnostics, onThemeChanged,
-        accounts, Dispatchers.Main.immediate, Dispatchers.Default, signingPins, clock, plugins,
-    )
-
-    constructor(
-        origin: String,
-        registry: String?,
-        http: ShellHttp,
-        sink: ShellSink,
-        saved: ShellSavedState,
-        bundleDirectory: String?,
-        baselineDirectory: String?,
-        fallbackPack: ResolvedPack,
-        scenario: String?,
-        locale: String?,
-        diagnostics: ShellDiagnostics?,
-        onThemeChanged: (String, String) -> Unit,
-        accounts: ShellAccountSetup?,
-        signingPins: String?,
-        clock: ShellClock?,
-    ) : this(
-        origin, registry, http, sink, saved, bundleDirectory, baselineDirectory, fallbackPack, scenario, locale, diagnostics, onThemeChanged,
-        accounts, Dispatchers.Main.immediate, Dispatchers.Default, signingPins, clock,
+        backend, registry, environment, profile, http, sink, saved, bundleDirectory, baselineDirectory, fallbackPack, locale, diagnostics,
+        onThemeChanged, people, signingPins, clock, plugins, Dispatchers.Main.immediate, Dispatchers.Default,
     )
 
     /** [dispose] cancels it. */
     private val scope = CoroutineScope(SupervisorJob() + main)
     private val scroll = RootScroll.Memory()
     private val now: () -> Duration = clock?.let { given -> { given.nowMillis().milliseconds } } ?: ::continuousTime
-    private val expiryTimer: suspend (Duration) -> Unit = clock?.let { given ->
-        { wait: Duration ->
+    private val wait: suspend (Duration) -> Unit = clock?.let { given ->
+        { time: Duration ->
             suspendCancellableCoroutine<Unit> { waiting ->
-                given.wait(wait.inWholeMilliseconds) { if (waiting.isActive) waiting.resume(Unit) }
+                given.wait(time.inWholeMilliseconds) { if (waiting.isActive) waiting.resume(Unit) }
             }
         }
-    } ?: { wait: Duration -> delay(wait) }
+    } ?: { time: Duration -> delay(time) }
     private val events = diagnostics?.let { DiagnosticsAdapter(it) } ?: com.orchel.core.diagnostics.NoopDiagnostics
 
     /**
@@ -438,21 +452,26 @@ class ShellBridge internal constructor(
      */
     val egress = EgressLedger()
     private val exchange = RecordedExchange(Exchange(http), egress)
-    private val accountSession: AccountSession? = accounts?.let {
-        AccountSession(
-            HttpAccountClient(AccountOrigin.of(it.origin, it.local), exchange, events, egress = egress),
-            SwiftAccountKeeping(it.keeping),
+    @OptIn(DevelopmentOnly::class)
+    private val source: PeopleSource? = when (people) {
+        null -> null
+        is ShellDevelopmentPeople -> people.source
+        is ShellAccounts -> AccountSession(
+            HttpAccountClient(AccountOrigin.of(people.origin, people.local), exchange, events, egress = egress),
+            SwiftAccountKeeping(people.keeping),
             now = now,
             scope = scope,
             io = bundleWork,
-        )
+        ).let { if (people.silentGuests) SilentGuests(it, scope) { bundles.hasSignInScreen() } else it }
     }
-    private val transport = HttpFixtureTransport(origin, registry, exchange, events, { locale }, accountSession, checkIns = scope, egress = egress)
+    private val transport = HttpAppTransport(backend, registry, environment, exchange, events, source, checkIns = scope, egress = egress)
     private val bundles = BundleManager(
-        transport, BundleStore(bundleDirectory?.let(::PlatformFile) ?: OrchelStorage.bundles()), transport, events,
+        transport, BundleStore(bundleDirectory?.let(::PlatformFile) ?: OrchelStorage.bundles()), events,
         dispatcher = bundleWork,
         trust = signingPins?.let(BundleTrust::fromPins) ?: BundleTrust.development(),
         baseline = BundleBaseline.folder(PlatformFile(baselineDirectory ?: OrchelStorage.baseline())),
+        profile = profile,
+        locale = { locale },
     )
 
     /**
@@ -471,39 +490,34 @@ class ShellBridge internal constructor(
     fun pictureBytes(name: String, sha256: String): NSData? = bundles.pictureBytes(name, sha256)?.data()
 
     val controller: FlowController = FlowController(
-        transport, transport, transport, transport, transport, bundles, events,
+        transport, bundles, events,
         sink = SinkAdapter(sink),
         scope = scope,
         saved = SavedAdapter(saved),
-        expiryTimer = expiryTimer,
+        wait = wait,
         now = now,
-        scenario = scenario,
         fallbackPack = fallbackPack,
         onThemeChanged = { pack -> onThemeChanged(pack.id, PackText.of(pack)) },
-        accounts = accountSession?.let { ShellAccounts(it, google = null) },
+        people = source,
         plugins = SwiftPlugins.of(plugins),
-        newId = { Uuid.random().toString() },
         rootScroll = scroll,
     )
 
     /**
-     * The minimum app version of the session's environment for [platform] (`ios` from Swift: the lowest
-     * `CFBundleVersion` it serves, as a Long), or null when none is set or it could not be read
-     * (store-release; native-components, D5): read each time a session opens under another bundle
-     * profile or environment, as Android's `FlowShell.minimumAppVersion` is. Swift compares it with the
-     * installed build number (`CFBundleVersion`) and shows "Update this app" with the App Store link.
+     * The lowest `CFBundleVersion` the environment still serves, or null when it asks for none
+     * (store-release; native-components, D5): what the last good channel says, also with no network.
+     * Swift compares it with the installed build number and shows "Update this app" with the App Store link.
      */
-    fun watchMinimumAppVersion(platform: String, callback: (Long?) -> Unit): ShellSubscription = watch(
-        transport.session
-            .map { session -> session?.contract?.let { c -> c.bundle?.profile?.let { p -> c.knownEnvironment?.let { e -> p to e } } } }
-            .distinctUntilChanged()
-            .filterNotNull()
-            .map { (profile, environment) -> transport.minimumAppVersion(profile, environment, platform) },
-        callback,
-    )
+    fun watchMinimumAppVersion(callback: (Long?) -> Unit): ShellSubscription = watch(controller.minimumAppVersion, callback)
 
     /** Starts the shell: verifies the stored bundle and restores what was saved. Call once, after the first watches. */
     fun start() = controller.start()
+
+    /** The app is in front of the person again (the scene became active): after 4 minutes or more away, its channel is read and its backend woken. */
+    fun onForeground() = controller.onForeground()
+
+    /** The person left the app (the scene went to the background). */
+    fun onBackground() = controller.onBackground()
 
     /** Ends the shell: all of its work stops, and nothing is called on Swift's side again. */
     fun dispose() = scope.cancel()
@@ -543,7 +557,7 @@ class ShellBridge internal constructor(
 
     // -- commands --------------------------------------------------------------------------------
 
-    fun signIn(subject: String) = controller.signIn(subject)
+    /** Signs out through the app's own accounts, or ends the development test person. */
     fun signOut() = controller.signOut()
     fun load() = controller.load()
     fun retry() = controller.retry()
@@ -559,10 +573,6 @@ class ShellBridge internal constructor(
         return true
     }
     fun refresh() = controller.refresh()
-    fun selectScenario(scenario: String?) = controller.selectScenario(scenario)
-
-    /** Ends the session if its local deadline passed while the app was away; true if it ended. */
-    fun checkLocalExpiry(): Boolean = controller.checkLocalExpiry()
 
     /** A navigate from [surfaceId]; [position] is the tapped item's, or -1 for none. */
     fun navigate(surfaceId: String, route: String, position: Int) = controller.navigate(surfaceId, route, position.takeIf { it >= 0 })
@@ -639,8 +649,8 @@ class ShellBridge internal constructor(
     private fun entryViews(list: List<StackEntry>): Flow<List<ShellEntryView>> {
         if (list.isEmpty()) return flowOf(emptyList())
         return combine(list.map { entry ->
-            val view = entry.view ?: return@map flowOf(entry.flat("ROOT", null, false))
-            combine(view.status, view.reloading) { status, reloading -> entry.flat(status.code(), status.failure(), reloading) }
+            val view = entry.view ?: return@map controller.state.map { it.rootVisible }.distinctUntilChanged().map { entry.flat("ROOT", null, it, false) }
+            combine(view.status, view.visible, view.reloading) { status, visible, reloading -> entry.flat(status.code(), status.failure(), visible, reloading) }
         }) { it.toList() }
     }
 }
@@ -655,7 +665,7 @@ private fun parse(text: String): JsonElement? = try {
     null
 }
 
-/** Continuous time: keeps counting while the device sleeps, as the session's deadline must (Darwin's `CLOCK_MONOTONIC`). */
+/** Continuous time: keeps counting while the device sleeps, as the time away must (Darwin's `CLOCK_MONOTONIC`). */
 private fun continuousTime(): Duration = clock_gettime_nsec_np(CLOCK_MONOTONIC.toUInt()).toLong().nanoseconds
 
 private fun NSData.copied(): ByteArray {
@@ -730,7 +740,6 @@ private fun ShellStatus.code(): String = when (this) {
     ShellStatus.Ready -> "READY"
     is ShellStatus.Failure -> "FAILURE"
     is ShellStatus.Unsupported -> "UNSUPPORTED"
-    is ShellStatus.Fallback -> "FALLBACK"
     ShellStatus.Unavailable -> "UNAVAILABLE"
     is ShellStatus.UpdateRequired -> "UNAVAILABLE"
 }
@@ -738,12 +747,11 @@ private fun ShellStatus.code(): String = when (this) {
 private fun ShellStatus.failure(): String? = when (this) {
     is ShellStatus.Failure -> code
     is ShellStatus.Unsupported -> code
-    is ShellStatus.Fallback -> code
     is ShellStatus.UpdateRequired -> ReleaseFit.UPDATE_REQUIRED
     else -> null
 }
 
-private fun ShellUiState.flat() = ShellStateView(status.code(), status.failure(), subject, contract, bundle, scenario, rootVisible, depth)
+private fun ShellUiState.flat() = ShellStateView(status.code(), status.failure(), subject, bundle, rootVisible, depth)
 
 private fun RouteStatus.code(): String = when (this) {
     RouteStatus.Loading -> "LOADING"
@@ -761,7 +769,8 @@ private fun RouteStatus.failure(): String? = when (this) {
     else -> null
 }
 
-private fun StackEntry.flat(status: String, code: String?, reloading: Boolean) = ShellEntryView(id, route, surfaceId, status, code, reloading, stale)
+private fun StackEntry.flat(status: String, code: String?, visible: Boolean, reloading: Boolean) =
+    ShellEntryView(id, route, surfaceId, status, code, visible, reloading, stale)
 
 private fun PaneLayout.flat() = ShellPanesView(main?.id, beside?.id, kind?.name, emptyPane, mainPane?.wire, besidePane?.wire)
 

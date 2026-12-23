@@ -17,6 +17,7 @@ import com.orchel.core.platform.renameFileTo
 import com.orchel.core.platform.withLock
 import com.orchel.core.platform.writeFileBytes
 import com.orchel.core.platform.writeFileText
+import com.orchel.core.report.SentReports
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.MapSerializer
@@ -25,7 +26,7 @@ import kotlinx.serialization.json.Json
 
 /**
  * What the device remembers about its releases (`state.json`; bundle-parts-device): the [active]
- * version and the [previous] one, the version the Registry last [chosen] and the baseline it was
+ * version and the [previous] one, the version the channel last [chosen] and the baseline it was
  * named over, a version [pending] its first drawn screen, and a version [refused] after two failed
  * starts until another is named. Versions of [profile]; the baseline's own version may be any of them.
  */
@@ -39,7 +40,7 @@ data class BundleState(
     val pending: Pending? = null,
     val refused: Int? = null,
 ) {
-    /** The Registry named [version] while the app carried the baseline of version [baseline] (null: none). */
+    /** The channel named [version] while the app carried the baseline of version [baseline] (null: none). */
     @Serializable
     data class Chosen(val version: Int, val baseline: Int? = null)
 
@@ -66,8 +67,10 @@ class StorageFull(val most: Long?) : Exception()
  *   and renamed into it, so nothing half-written is ever read;
  * - `state.json`: [BundleState], replaced in one rename, which is the switch;
  * - `learned-keys.json`: the signing keys learned through endorsements ([BundleTrust]);
- * - `availability.json`: the server's answer about which routes are off
- *   ([com.orchel.core.flow.KeptAvailability]; screen-availability), replaced in one rename as the state is;
+ * - `channel.json`: the last good channel with its signature ([com.orchel.core.channel.ReleaseChannel];
+ *   device-composes), replaced in one rename as the state is;
+ * - `rollout-seed`: the install's random number, by which it falls in or out of a rollout, sent nowhere;
+ * - `reports.json`: what was reported to the Registry today ([com.orchel.core.report.DeviceReports]);
  * - `checked.json`: what the whole check said of each release kept (lazy-release), by its signed
  *   index's hash: passed, so it is not run again at the next start, or refused, so that start steps down.
  *
@@ -261,25 +264,68 @@ class BundleStore(
         replace(learnedKeys, document.encodeToByteArray())
     }
 
-    private val availabilityFile get() = directory.child("availability.json")
+    private val channelFile get() = directory.child("channel.json")
 
-    /** The kept availability answer as it was written, or null when none is kept or it cannot be read. */
-    internal fun availability(): String? = lock.withLock {
+    /** The kept channel as it arrived: its exact bytes, their signature and the key that made it; null when none is kept or it cannot be read. */
+    internal fun channel(): StoredIndex? = lock.withLock {
         try {
-            availabilityFile.takeIf { it.fileExists() }?.readFileText()
+            val kept = channelFile.takeIf { it.fileExists() }?.let { json.decodeFromString(KeptChannel.serializer(), it.readFileText()) } ?: return@withLock null
+            StoredIndex(Base64Standard.decode(kept.channel), Base64Standard.decode(kept.signature), kept.keyId)
+        } catch (_: SerializationException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
         } catch (_: IOException) {
             null
         }
     }
 
-    /** Replaces the kept availability answer in one rename; null removes it. */
-    internal fun keepAvailability(document: String?) = lock.withLock {
-        if (document == null) {
-            availabilityFile.deleteFile()
-        } else {
-            directory.makeDirectories()
-            replace(availabilityFile, document.encodeToByteArray())
+    /** Replaces the kept channel, bytes and signature together, in one rename. */
+    internal fun keepChannel(signed: StoredIndex) = lock.withLock {
+        directory.makeDirectories()
+        val kept = KeptChannel(Base64Standard.encode(signed.bytes), Base64Standard.encode(signed.signature), signed.keyId)
+        replace(channelFile, json.encodeToString(KeptChannel.serializer(), kept).encodeToByteArray())
+    }
+
+    private val seedFile get() = directory.child("rollout-seed")
+
+    /** The install's random number for rollouts, or null before the first start. */
+    internal fun seed(): String? = lock.withLock {
+        try {
+            seedFile.takeIf { it.fileExists() }?.readFileText()?.takeIf(SEED::matches)
+        } catch (_: IOException) {
+            null
         }
+    }
+
+    /** Keeps the install's random number; one that cannot be written serves this process, and the next start draws another. */
+    internal fun keepSeed(seed: String) = lock.withLock {
+        try {
+            directory.makeDirectories()
+            replace(seedFile, seed.encodeToByteArray())
+        } catch (_: IOException) {
+            // The volume is full.
+        }
+    }
+
+    private val reportsFile get() = directory.child("reports.json")
+
+    /** What was reported on the last day anything was; null when nothing was, or it cannot be read. */
+    internal fun reports(): SentReports? = lock.withLock {
+        try {
+            reportsFile.takeIf { it.fileExists() }?.let { json.decodeFromString(SentReports.serializer(), it.readFileText()) }
+        } catch (_: SerializationException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        } catch (_: IOException) {
+            null
+        }
+    }
+
+    internal fun keepReports(reports: SentReports) = lock.withLock {
+        directory.makeDirectories()
+        replace(reportsFile, json.encodeToString(SentReports.serializer(), reports).encodeToByteArray())
     }
 
     /** [bytes] written beside [file] and renamed into it. */
@@ -314,5 +360,12 @@ class BundleStore(
 private const val PASSED = "passed"
 private const val REFUSED = "refused"
 
-/** A kept signed index: its exact [bytes], [signature] and the [keyId] that made it. */
+/** `channel.json`: the channel's exact bytes and their signature, base64, in one file so the two never part. */
+@Serializable
+private class KeptChannel(val channel: String, val signature: String, val keyId: String)
+
+/** A kept signed document, an index or the channel: its exact [bytes], [signature] and the [keyId] that made it. */
 class StoredIndex(val bytes: ByteArray, val signature: ByteArray, val keyId: String)
+
+/** The install's random number as it is written. */
+private val SEED = Regex("^[0-9a-f]{32}$")

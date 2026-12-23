@@ -14,10 +14,10 @@ import kotlinx.serialization.json.JsonPrimitive
  * [read] returns null, so a host falls back to its own development origins.
  *
  * @property environment the Registry environment, such as `production`
- * @property appOrigin what answers the host's surface and data requests, such as `https://acme.orchel.app`
- * @property registryOrigin where the app reads its signed bundles, such as `https://p1.registry.orchel.app`
+ * @property appOrigin the app's own backend, such as `https://acme.orchel.app`; null for an app that has none
+ * @property registryOrigin where the app reads its channel and signed releases, such as `https://p1.registry.orchel.app`
  */
-data class OrchelBuild(val environment: String, val appOrigin: String, val registryOrigin: String) {
+data class OrchelBuild(val environment: String, val appOrigin: String?, val registryOrigin: String) {
     companion object {
         const val ASSET = "orchel/build.json"
         const val SCHEMA = "orchel.build-info/1"
@@ -68,11 +68,11 @@ data class OrchelBuild(val environment: String, val appOrigin: String, val regis
             val origins = root["origins"] as? JsonObject
             val build = OrchelBuild(
                 environment = string(root, "environment", "environment"),
-                appOrigin = string(origins, "app", "origins.app"),
+                appOrigin = if (origins != null && "app" in origins) string(origins, "app", "origins.app") else null,
                 registryOrigin = string(origins, "registry", "origins.registry"),
             )
             check(ENVIRONMENT.matches(build.environment)) { "$ASSET has a malformed environment" }
-            check(ORIGIN.matches(build.appOrigin)) { "$ASSET has a malformed origins.app" }
+            check(build.appOrigin == null || ORIGIN.matches(build.appOrigin)) { "$ASSET has a malformed origins.app" }
             check(ORIGIN.matches(build.registryOrigin)) { "$ASSET has a malformed origins.registry" }
             return build
         }

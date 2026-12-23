@@ -1,9 +1,8 @@
 package com.orchel.core.hydration
 
-import com.orchel.core.diagnostics.ApprovedCodes
 import com.orchel.core.profile.BaseProfile
 import com.orchel.core.protocol.BindingDescriptor
-import com.orchel.core.protocol.BindingResolveResponse
+import com.orchel.core.protocol.FieldValue
 import com.orchel.core.protocol.BindingType
 import com.orchel.core.protocol.CompositionEnvelope
 import com.orchel.core.state.ScopeSet
@@ -26,38 +25,29 @@ sealed interface HydrationOutcome {
         val resolved: List<Pair<BindingDescriptor, JsonElement>> = emptyList(),
     ) : HydrationOutcome
 
-    /** Approved code only: a contract denial code from the resolver, or a local shape/budget failure. */
+    /** Approved code only: a value missing, or a shape or budget failure. */
     data class Denied(val code: String) : HydrationOutcome
 }
 
 object Hydrator {
-    const val LOAD_MISMATCH = "LOAD_MISMATCH"
     const val BINDING_MISSING = "BINDING_MISSING"
     const val VALUE_SHAPE = "VALUE_SHAPE"
     const val BUDGET_RECORDS = "BUDGET_RECORDS"
 
     /**
-     * The resolved values, each checked against the surface's scope (generic-actions): the wrapper its
+     * The [values] a load answered, each checked against the surface's scope (generic-actions): the wrapper its
      * binding type declares, then every member declared, written by the server and within its type
      * and bounds. Anything else denies the load, whichever app it is; no list exceeds the records
      * budget or its scope's bound.
      */
-    fun hydrate(envelope: CompositionEnvelope, response: BindingResolveResponse, scopes: ScopeSet): HydrationOutcome {
-        if (response.loadId != envelope.loadId) return HydrationOutcome.Denied(LOAD_MISMATCH)
+    fun hydrate(envelope: CompositionEnvelope, values: List<FieldValue>, scopes: ScopeSet): HydrationOutcome {
         val schema = scopes.surface(envelope.surfaceId)?.schema
-        val byRef = response.results.associateBy { it.ref }
+        val byField = values.associate { it.field to it.value }
         val resolved = mutableListOf<Pair<BindingDescriptor, JsonElement>>()
         for (binding in envelope.bindings) {
-            val result = byRef[binding.ref]
-            if (result == null || !result.isResolved) {
-                if (binding.required) {
-                    // The resolver's code is shown and logged, so only a contract denial code passes.
-                    return HydrationOutcome.Denied(if (result == null) BINDING_MISSING else ApprovedCodes.denial(result.code))
-                }
-                continue
-            }
+            // A field with nothing to give is not answered: its place stays empty unless the definition needs it.
+            val value = byField[binding.field] ?: if (binding.required) return HydrationOutcome.Denied(BINDING_MISSING) else continue
             val node = StatePaths.nodeAt(schema, binding.dataPath) ?: return HydrationOutcome.Denied(VALUE_SHAPE)
-            val value = result.value!!
             val taken: JsonElement = when (binding.type) {
                 BindingType.TEXT -> {
                     if (value.keys != setOf("type", "text") || !value.typed("text")) return HydrationOutcome.Denied(VALUE_SHAPE)

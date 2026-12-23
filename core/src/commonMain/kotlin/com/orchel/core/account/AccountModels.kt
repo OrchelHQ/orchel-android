@@ -96,28 +96,18 @@ sealed interface AccountState {
     }
 }
 
-/** What a trust-zone request is told when it asks for a credential. */
+/** What a request to the app's backend is told when it asks for a credential. */
 sealed interface Access {
-    class Granted(val credential: Credential) : Access {
+    /** [credential] speaks for [subject]. */
+    class Granted(val credential: Credential, val subject: String) : Access {
         override fun toString(): String = "Granted(redacted)"
     }
 
-    /** Nobody, or somebody else, is signed in. */
+    /** Nobody the request may be made for: nobody is signed in, or somebody else is. */
     data object SignedOut : Access
 
     /** The credential could not be renewed just now; the sign-in stands. */
     data class Unavailable(val code: FailureCode) : Access
-}
-
-/** Where a transport of an app with accounts gets the credential of every trust-zone request. */
-interface AccessSource {
-    val origin: AccountOrigin
-
-    /** A credential for [subject], renewed first when it is about to expire. */
-    suspend fun access(subject: String): Access
-
-    /** Another credential for [subject] after the trust zone refused [refused]. */
-    suspend fun renewed(subject: String, refused: Credential): Access
 }
 
 /**
@@ -133,6 +123,9 @@ class AccountOrigin private constructor(internal val scheme: String, internal va
     override fun equals(other: Any?): Boolean = other is AccountOrigin && other.text == text
     override fun hashCode(): Int = text.hashCode()
     override fun toString(): String = "AccountOrigin($text)"
+
+    /** The origin as a URL's start, an IPv6 address in brackets: what a route follows. */
+    internal val originText: String get() = "$scheme://${if (':' in host) "[$host]" else host}:$port"
 
     companion object {
         private val LOOPBACK = setOf("localhost", "127.0.0.1", "::1")

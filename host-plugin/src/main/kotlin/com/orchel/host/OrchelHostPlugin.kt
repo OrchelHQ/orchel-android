@@ -26,7 +26,9 @@ import org.gradle.api.tasks.TaskProvider
  *   from the variables the file names), and the asset `orchel/build.json` (environment and origins) that
  *   the SDK's `OrchelBuild` reads. A release build (any build type that is not debuggable) refuses a plain
  *   `http` origin and a password variable that is not set, naming the origin or the variable only.
- * - **Without inputs** the host's own identity, version and signing stand and there is no `build.json`.
+ * - **Without inputs** the host's own identity, version and signing stand and there is no `build.json`; a
+ *   debug build carries `orchel/development.json`, the project's profile and the names of its backend's
+ *   test people ([WriteDevelopment]), which no release build does.
  * - **The project's fonts** (project-fonts), when the app's repository has `fonts/fonts.json`
  *   ([OrchelHostExtension.fonts]): the manifest held to `orchel.project-fonts/1` (no family the SDK
  *   carries, no file twice), each file to its `sha256`, then the fonts and their licence texts unmodified
@@ -138,6 +140,15 @@ class OrchelHostPlugin : Plugin<Project> {
                 }
                 assets.addGeneratedSourceDirectory(info, WriteOrchelBuild::outputDir)
                 prepared += info
+            } else if (variant.buildType !in releaseBuildTypes) {
+                val development = project.tasks.register("write${name}Development", WriteDevelopment::class.java) {
+                    profile.set(host.profile)
+                    backends.from(host.profile.map { profile ->
+                        host.appDirectory.dir("backends/$profile").get().asFileTree.matching { include("*.backend.json") }
+                    }.orElse(project.files().asFileTree))
+                }
+                assets.addGeneratedSourceDirectory(development, WriteDevelopment::outputDir)
+                prepared += development
             }
 
             // Before anything compiles, so a release that cannot be made fails at once.

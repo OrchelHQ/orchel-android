@@ -16,15 +16,15 @@ import kotlinx.serialization.json.JsonObject
 
 /** Value-free status of the root surface; the retained root stays visible through refresh and failure. */
 sealed interface ShellStatus {
+    /** Nobody is signed in: there is nothing to show, or a layout whose data needs somebody. */
     data object SessionRequired : ShellStatus
     data object Loading : ShellStatus
     data object Ready : ShellStatus
+    /** The root's data could not be had; what is on screen (its layout, or what was there) stays, and retry asks again. */
     data class Failure(val code: String) : ShellStatus
     data class Unsupported(val code: String) : ShellStatus
-    /** Nothing from the service could be shown; the installed Tier 0 template is, without any value (hot-bundle-delivery). */
-    data class Fallback(val code: String) : ShellStatus
     /**
-     * The root's route is off (screen-availability): a live screen the server stopped, which an
+     * The root's route is off (screen-availability): a live screen the environment stopped, which an
      * action's `after.replace` made the root. No load is asked; the shell says it is not available.
      */
     data object Unavailable : ShellStatus
@@ -37,15 +37,12 @@ sealed interface ShellStatus {
 }
 
 data class ShellUiState(
+    /** The opaque id of who is signed in; null for nobody. */
     val subject: String? = null,
-    /** The session contract the service agreed to, as one line of identifiers; null without a session. */
-    val contract: String? = null,
     /** The active hot bundle, e.g. base-v1@1; null when none is installed. */
     val bundle: String? = null,
-    /** The host's request option for the root's composition (the fixture service's scenario); null for the server's default. */
-    val scenario: String? = null,
-    val status: ShellStatus = ShellStatus.SessionRequired,
-    /** True when a validated, hydrated root surface is committed to the renderer. */
+    val status: ShellStatus = ShellStatus.Loading,
+    /** True when the root surface is in the renderer: whole, or its layout alone while its data is on its way or could not be had. */
     val rootVisible: Boolean = false,
     /** Surfaces on the flow's back stack; 0 before a root is committed. */
     val depth: Int = 0,
@@ -58,7 +55,7 @@ sealed interface RouteStatus {
     data class Failure(val code: String) : RouteStatus
     data class Unsupported(val code: String) : RouteStatus
     /**
-     * The entry's route is off (screen-availability): a live screen the server stopped (`offWhen`). It
+     * The entry's route is off (screen-availability): a live screen the environment stopped (`offWhen`). It
      * keeps its place on the stack, no load is asked, and the shell says it is not available, with back.
      */
     data object Unavailable : RouteStatus
@@ -70,7 +67,7 @@ sealed interface RouteStatus {
     data class UpdateRequired(val components: List<String>) : RouteStatus
 }
 
-/** A committed load of a surface, as the shell needs it: what a handle or an action names, and the definition it drew. Value-free. */
+/** A load of a surface, as the shell needs it: what a handle or an action names, and the definition it drew. Value-free. */
 data class CommittedLoad(val loadId: String, val surfaceId: String, val components: List<JsonObject>) {
     companion object {
         fun of(envelope: CompositionEnvelope) = CommittedLoad(envelope.loadId, envelope.surfaceId, CatalogRefs.components(envelope.messages))

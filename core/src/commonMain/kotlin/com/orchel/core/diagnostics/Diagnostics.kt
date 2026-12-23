@@ -9,17 +9,11 @@ import com.orchel.core.bundle.BundleRefusal
 enum class AppEvent {
     SESSION_SIGNED_IN,
     SESSION_SIGNED_OUT,
-    /** The host's local clock ended the session before the service rejected it. */
-    SESSION_EXPIRED,
     SESSION_REQUIRED,
     LOAD_STARTED,
     LOAD_SUPERSEDED,
-    COMPOSITION_FAILED,
     COMPOSITION_REJECTED,
-    /** A rejected definition was reported to the service by load id and finding code (FR-K-17). */
-    FINDING_REPORTED,
-    /** The report could not be delivered; the rejection stands either way. */
-    FINDING_REPORT_FAILED,
+    /** A screen's load was not answered, or was refused (code: the failure code); its layout stays with a message. */
     BINDINGS_FAILED,
     HYDRATION_DENIED,
     /** The flow's root surface was committed. */
@@ -49,14 +43,16 @@ enum class AppEvent {
     BUNDLE_REFUSED,
     /** The Registry's current bundle could not be fetched (a bundle over the bound is BUNDLE_REFUSED, code BUNDLE_LIMIT); the active one stays. */
     BUNDLE_UNAVAILABLE,
-    /** The day's install check-in got no `2xx` (code: a transport failure code); the next session that day sends it again (device-counts). */
+    /** A channel arrived and changed nothing (code: a `ChannelFinding`); the kept one stays (device-composes). */
+    CHANNEL_IGNORED,
+    /** The channel could not be read (code: a transport failure code); the kept one stays. */
+    CHANNEL_UNAVAILABLE,
+    /** The day's install check-in got no `2xx` (code: a transport failure code); the next read of the channel that day sends it again (device-counts). */
     CHECK_IN_FAILED,
-    /** The installed Tier 0 template is shown because nothing from the service could be. */
-    FALLBACK_SHOWN,
     /**
      * A screen of the active release names components this build lacks, or holds at another digest
-     * (native-components, D5): it is shown as "Update the app to use this" and reported to the service
-     * (code: the components lacking, comma-separated names, never content).
+     * (native-components, D5): it is shown as "Update the app to use this"
+     * (code: the components lacking, comma-separated names, never content). The Registry is told too (device-reports).
      */
     SCREEN_UPDATE_REQUIRED,
     /** The trust zone confirmed a declared action (generic-actions). No value, position or revision. */
@@ -109,16 +105,13 @@ object NoopDiagnostics : DiagnosticsSink {
 }
 
 /**
- * Codes that arrive from outside the app (the resolver, the A2UI processor) pass through here
+ * Codes that arrive from outside the app (the A2UI processor) pass through here
  * before they reach diagnostics or the screen. Only exact members of a known set survive; anything
  * else becomes [UNRECOGNIZED]. A pattern filter would not do: an opaque token or a short record
  * value can look like a code.
  */
 object ApprovedCodes {
     const val UNRECOGNIZED = "UNRECOGNIZED"
-
-    /** `DenialCode` in `binding-resolve.schema.json`; `ApprovedCodesTest` checks it against the schema. */
-    val denials: Set<String> = setOf("REF_UNKNOWN", "REF_OUT_OF_SCOPE", "REF_EXPIRED", "LOAD_SUPERSEDED", "FIELD_UNDECLARED")
 
     /**
      * Codes of AndroidX A2UI 1.0.0-alpha03's exceptions, the only source of its client error codes
@@ -127,8 +120,6 @@ object ApprovedCodes {
      * Recheck on every A2UI upgrade.
      */
     val renderer: Set<String> = setOf("VALIDATION_FAILED", "RUNTIME_ERROR")
-
-    fun denial(code: String?): String = code?.takeIf { it in denials } ?: UNRECOGNIZED
 
     fun renderer(code: String?): String = code?.takeIf { it in renderer } ?: UNRECOGNIZED
 }

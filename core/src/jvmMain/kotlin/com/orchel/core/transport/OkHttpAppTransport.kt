@@ -1,8 +1,7 @@
 package com.orchel.core.transport
 
-import com.orchel.core.update.MinimumVersionSource
-import com.orchel.core.account.AccessSource
 import com.orchel.core.account.AccountOrigin
+import com.orchel.core.account.PeopleSource
 import com.orchel.core.account.isLoopback
 import com.orchel.core.account.sameAs
 import com.orchel.core.diagnostics.AppEvent
@@ -10,7 +9,6 @@ import com.orchel.core.diagnostics.DiagnosticsSink
 import com.orchel.core.diagnostics.NoopDiagnostics
 import com.orchel.core.install.DailyCheckIn
 import com.orchel.core.install.InstallStores
-import com.orchel.core.platform.PLATFORM_NAME
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.util.Locale
@@ -21,7 +19,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
-import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Interceptor
@@ -32,93 +29,72 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okio.Buffer
 
 /**
- * Fixed-origin client for the phase-0 fixture service (design D3): the core's one set of request
- * rules ([HttpFixtureTransport], shared with iOS) over OkHttp as the raw HTTP stack. Redirects are
- * never followed, bodies are read up to the budget and rejected as a unit above it, each call has a
- * deadline, and the only hosts it will ever talk to are the configured origins: the fixture service,
- * and the Registry for bundles ([registryUrl]; hot-bundle-delivery). Two things make that observable
- * rather than asserted: [egress] records every attempt (started, failed or blocked), and an
- * application interceptor refuses any destination outside the origins before a connection exists.
+ * The app's one way out (device-composes): the core's one set of request rules ([HttpAppTransport],
+ * shared with iOS) over OkHttp as the raw HTTP stack. The only hosts it will ever talk to are the two it
+ * is given: the app's own backend ([origin]; null for an app without one) and the Registry its releases
+ * come from ([registry]). Two things make that observable rather than asserted: [egress] records every
+ * attempt (started, failed or blocked), and an application interceptor refuses any destination outside
+ * the two before a connection exists. Redirects are never followed.
  *
- * After a session opens whose contract names an environment, the transport checks the install in
- * with the Registry once a UTC day (device-counts): this month's code and the platform, nothing
- * else, off the caller's thread and never waited for. There is no switch for it; without a Registry
- * origin or an install store nothing is sent.
+ * [environment] is the Registry environment the app follows, one of `development`, `staging` and
+ * `production`. After its channel is read the install checks in once a UTC day (device-counts): this
+ * month's code and the platform, nothing else, off the caller's thread and never waited for.
  *
- * An app with accounts gives [accounts] (backend-sign-in): every session's request then carries the
- * person's fifteen-minute credential instead of a session token, and one the trust zone refuses is
- * sent once more with a renewed credential when it is safe to repeat, which is a load, a read or an
- * action that carries its idempotency key. Such a [Session] holds no token.
+ * [people] gives every backend call but the wake its credential (backend-sign-in); the shell is given
+ * the same one. Its address must be the backend's.
  */
-class OkHttpFixtureTransport private constructor(
-    private val transport: HttpFixtureTransport,
-) : SessionProvider by transport,
-    CompositionClient by transport,
-    BindingResolver by transport,
-    FindingReporter by transport,
-    BundleClient by transport,
-    ActionClient by transport,
-    MinimumVersionSource by transport {
+class OkHttpAppTransport private constructor(
+    private val transport: HttpAppTransport,
+) : AppBackend by transport, BundleClient by transport {
 
     internal constructor(
-        baseUrl: String,
-        registryUrl: String?,
-        json: Json,
+        origin: String?,
+        registry: String?,
+        environment: String,
+        people: PeopleSource?,
         diagnostics: DiagnosticsSink,
-        locale: () -> String?,
         checkIn: DailyCheckIn,
-        /** Where check-ins run: off the caller's thread, outliving the call that opened the session. */
+        /** Where check-ins run: off the caller's thread, outliving the call that read the channel. */
         checkIns: CoroutineScope,
-        accounts: AccessSource? = null,
-    ) : this(common(baseUrl.toHttpUrl(), registryUrl?.toHttpUrl(), json, diagnostics, locale, checkIn, checkIns, accounts))
+    ) : this(common(origin?.toHttpUrl(), registry?.toHttpUrl(), environment, people, diagnostics, checkIn, checkIns))
 
     constructor(
-        baseUrl: String,
-        registryUrl: String? = null,
-        json: Json = Json { ignoreUnknownKeys = false; explicitNulls = false },
+        origin: String?,
+        registry: String?,
+        environment: String,
+        people: PeopleSource? = null,
         diagnostics: DiagnosticsSink = NoopDiagnostics,
-        /** The device's locale as one BCP 47 tag, read at each session open (screen-selectors); null sends none. */
-        locale: () -> String? = ::deviceLocale,
-        /** Where the credential of every session's request comes from, in an app with accounts. */
-        accounts: AccessSource? = null,
     ) : this(
-        baseUrl,
-        registryUrl,
-        json,
+        origin,
+        registry,
+        environment,
+        people,
         diagnostics,
-        locale,
         DailyCheckIn(InstallStores::registered),
         CoroutineScope(SupervisorJob() + Dispatchers.IO),
-        accounts,
     )
 
     /** Attempt-level record of everything this transport tried to reach. */
     val egress: EgressLedger get() = transport.egress
 
-    companion object {
-        /** An answer is a few session values and an operation id; over this it is rejected as a unit. */
-        const val ACTION_RESPONSE_BYTES = HttpFixtureTransport.ACTION_RESPONSE_BYTES
-        /** A keys document is a few keys and endorsements, one per rotation; over this it is rejected as a unit. */
-        const val KEYS_BYTES = HttpFixtureTransport.KEYS_BYTES
-        const val ENVIRONMENT_HEADER = "Orchel-Environment"
-        const val PLATFORM = PLATFORM_NAME
-
-        private fun common(
-            origin: HttpUrl,
+    private companion object {
+        fun common(
+            origin: HttpUrl?,
             registry: HttpUrl?,
-            json: Json,
+            environment: String,
+            people: PeopleSource?,
             diagnostics: DiagnosticsSink,
-            locale: () -> String?,
             checkIn: DailyCheckIn,
             checkIns: CoroutineScope,
-            accounts: AccessSource?,
-        ): HttpFixtureTransport {
+        ): HttpAppTransport {
             // A credential is for the app's own address; on one computer its services may be on several ports.
-            val own = accounts?.origin
-            require(own == null || own.sameAs(origin) || (own.loopback && AccountOrigin.isLoopback(origin))) { "accounts are at another address" }
+            val own = people?.origin
+            require(own == null || (origin != null && (own.sameAs(origin) || (own.loopback && AccountOrigin.isLoopback(origin))))) {
+                "the people's sign-in is at another address than the backend"
+            }
             val egress = EgressLedger()
             val exchange = OkHttpExchange(okHttpClient(setOfNotNull(origin, registry), egress, diagnostics))
-            return HttpFixtureTransport(origin.origin(), registry?.origin(), exchange, diagnostics, locale, accounts, checkIns, egress, json, checkIn)
+            return HttpAppTransport(origin?.origin(), registry?.origin(), environment, exchange, diagnostics, people, checkIns, egress, checkIn)
         }
     }
 }
@@ -217,11 +193,11 @@ internal class OriginGuard(
 /**
  * The platform's default locale as a BCP 47 tag (`Locale.getDefault().toLanguageTag()`), without
  * its extensions: Android 14's regional preferences add `-u-` ones (`en-US-u-mu-celsius`) that name
- * no locale and that session-open.schema.json's tag pattern refuses. Null when what is left names
- * no language (`und`) or is outside that pattern, so the advertisement leaves it out.
+ * no locale and that a rule's pattern refuses. Null when what is left names no language (`und`) or is
+ * outside that pattern, and then no rule on a locale holds. It is read on the phone and sent nowhere.
  */
 fun deviceLocale(locale: Locale = Locale.getDefault()): String? =
     locale.stripExtensions().toLanguageTag().takeIf { it != "und" && LANGUAGE_TAG.matches(it) }
 
-/** session-open.schema.json's `ClientAdvertisement.locale` pattern. */
+/** The pattern of a locale in a release's rules. */
 private val LANGUAGE_TAG = Regex("^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$")

@@ -15,6 +15,7 @@ import com.orchel.core.protocol.BundleRequires
 import com.orchel.core.protocol.BundleScope
 import com.orchel.core.protocol.BundleStates
 import com.orchel.core.protocol.BundleTemplate
+import com.orchel.core.protocol.SurfaceRules
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.Serializable
@@ -88,8 +89,8 @@ internal data class ChildIndex(val bundle: String, val parts: List<IndexPart>)
 
 /**
  * A shared part (shared-split): the first of a release's consecutive shared parts carries the head,
- * its one flow and, when the release has state rules, `states.version`; a later one carries neither,
- * only scopes, actions or both. Which one a part is depends on its position, so [BundleParts.Head]
+ * its one flow, the `rules` its screens are chosen by (release-channel) and, when the release has state
+ * rules, `states.version`; a later one carries none of them, only scopes, actions or both. Which one a part is depends on its position, so [BundleParts.Head]
  * holds those rules; the schema's own shape (no empty map, `states` holding something) is held here.
  */
 @Serializable
@@ -99,6 +100,7 @@ internal data class SharedPart(
     val flows: Map<String, BundleFlow>? = null,
     val actions: Map<String, BundleActions>? = null,
     val states: SharedStates? = null,
+    val rules: Map<String, SurfaceRules>? = null,
 ) {
     val shaped: Boolean get() =
         (flows == null || flows.size == 1) && (actions == null || actions.isNotEmpty()) && (states == null || states.shaped)
@@ -511,6 +513,7 @@ object BundleParts {
                     actions = shared.actions.takeIf { it.isNotEmpty() },
                     packs = packs,
                     icons = icons,
+                    rules = shared.rules,
                 ),
             )
         }
@@ -541,15 +544,16 @@ object BundleParts {
 
     /**
      * The shared parts merged in index order (shared-split; the platform's `_merge_shared`): the first,
-     * at position 0, carries the flow and, when the release has state rules, the state version; a later
-     * one carries neither and holds a scope or an action; the scopes are concatenated and the actions
-     * merged. Each break is rule PART at that part's position: a first part with no flow or with
-     * states but no version, a later part with the head or holding nothing, a scope with no state
+     * at position 0, carries the flow, the rules and, when the release has state rules, the state version;
+     * a later one carries none of them and holds a scope or an action; the scopes are concatenated and the actions
+     * merged. Each break is rule PART at that part's position: a first part with no flow, no rules or
+     * states with no version, a later part with the head or holding nothing, a scope with no state
      * version before it, a scope or action id another shared part holds. [assemble] then refuses a
      * state version with no scope at part 0.
      */
     private class Shared {
         var flows: Map<String, BundleFlow>? = null
+        var rules: Map<String, SurfaceRules>? = null
         var version: Int? = null
         val scopes = linkedMapOf<String, BundleScope>()
         val actions = linkedMapOf<String, BundleActions>()
@@ -557,11 +561,12 @@ object BundleParts {
         fun merge(position: Int, part: SharedPart): PartRefusal? {
             val states = part.states
             if (position == 0) {
-                if (part.flows == null || (states != null && states.version == null)) return partRule(position)
+                if (part.flows == null || part.rules == null || (states != null && states.version == null)) return partRule(position)
                 flows = part.flows
+                rules = part.rules
                 version = states?.version
             } else {
-                if (part.flows != null || states?.version != null) return partRule(position)
+                if (part.flows != null || part.rules != null || states?.version != null) return partRule(position)
                 if (states == null && part.actions == null) return partRule(position)
                 if (states != null && version == null) return partRule(position)
             }

@@ -3,11 +3,14 @@ package com.orchel.core.load
 import com.orchel.core.hydration.HydrationOutcome
 import com.orchel.core.profile.BaseProfile
 import com.orchel.core.protocol.BindingType
+import com.orchel.core.protocol.CompositionEnvelope
 import com.orchel.core.state.ScopeSchema
 import com.orchel.core.state.StatePaths
 import com.orchel.core.state.Write
 import com.orchel.core.state.Writer
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 /**
@@ -26,6 +29,19 @@ object SurfaceWrites {
             (value as JsonArray).indices.forEach { add(Write(Writer.SDK, "${binding.dataPath}/$it/$position", JsonPrimitive(it))) }
         }
     }
+
+    /** What each binding's place holds in a layout whose data has not arrived: an empty list, record or text, so nothing of it is mistaken for data. */
+    fun empty(envelope: CompositionEnvelope): List<Pair<String, JsonElement>> = envelope.bindings.map { binding ->
+        binding.dataPath to when (binding.type) {
+            BindingType.RECORD_LIST -> JsonArray(emptyList())
+            BindingType.RECORD -> JsonObject(emptyMap())
+            BindingType.TEXT -> JsonPrimitive("")
+        }
+    }
+
+    /** The places of [envelope] the load had nothing for ([hydrated] lacks them): what a layout put there goes. */
+    fun missing(envelope: CompositionEnvelope, hydrated: HydrationOutcome.Hydrated): List<String> =
+        envelope.bindings.map { it.dataPath } - paths(hydrated).toSet()
 
     /** The data paths [hydrated] writes, in order: what the renderer is hydrated with from the scope. */
     fun paths(hydrated: HydrationOutcome.Hydrated): List<String> = hydrated.resolved.map { it.first.dataPath }
