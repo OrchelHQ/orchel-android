@@ -1,5 +1,6 @@
 package com.orchel.catalog.orchel.g3
 
+import com.orchel.catalog.drawn
 import com.orchel.catalog.style.StyledMeter
 import com.orchel.catalog.style.styleObject
 import com.orchel.catalog.g1.ownSize
@@ -59,7 +60,7 @@ internal object OrchelMeter : A2uiComponent {
         val track = recipe.part("track")
         val indicator = recipe.part(if (reading.outside) "indicatorOutside" else "indicator")
         val meter = modifier.semantics(mergeDescendants = true) {
-            progressBarRangeInfo = ProgressBarRangeInfo(reading.value.toFloat(), reading.min.toFloat()..reading.max.toFloat())
+            progressBarRangeInfo = ProgressBarRangeInfo(reading.value.drawn(), reading.min.drawn()..reading.max.drawn())
             stateDescription = reading.spoken
         }
         if (properties.get(G3Properties.shape) == "circular") {

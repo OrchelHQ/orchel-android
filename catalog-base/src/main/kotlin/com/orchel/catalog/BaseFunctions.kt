@@ -19,8 +19,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 /**
- * The base catalog's functions (expressions-and-local-actions), registered with the AndroidX engine
- * under the names `catalogs/base-v1/catalog.json` declares. Every expression function hands its
+ * The base catalog's functions (expressions-and-local-actions) and the app's own (native-reach),
+ * registered with the AndroidX engine under the names their catalog declares. Every expression function hands its
  * call, as written, to core's [Expressions], with the surface's data model and the item of the list
  * template it is drawn in (null outside one), so the device has one evaluator. The renderer seals a
  * call's arguments ([Expressions.seal]) so the engine can't resolve them first. The validator has
@@ -37,27 +37,22 @@ import kotlinx.serialization.json.JsonPrimitive
 internal object BaseFunctions {
     /** The engine's type for the catalog's `returnType` of [name]. */
     private fun returnType(name: String): A2uiFunctionReturnType {
-        val declared = checkNotNull(BaseProfile.functionReturnTypes[name]) { "the base catalog declares no function $name" }
+        val declared = checkNotNull(BaseProfile.functionReturnTypes[name]) { "the catalog declares no function $name" }
         return A2uiFunctionReturnType.entries.single { it.value == declared }
     }
 
-    val all: List<A2uiFunction> =
-        Expressions.names.sorted().map { expression(it) } + typed() + LocalActions.names.sorted().map(::localAction)
+    val all: List<A2uiFunction>
+        get() = Expressions.names.sorted().map { expression(it) } + typed() + LocalActions.names.sorted().map(::localAction)
 
     /**
-     * A function the catalog types `any` (`if`), once more under each typed name
+     * Every function once more under a typed name for each type it is not declared to answer
      * ([Expressions.typedName]): the engine takes a call in a typed position only from a function
-     * registered with that return type. The renderer's adapter names the typed one where it can tell
-     * what the call answers; each runs as the function itself.
+     * registered with that return type, and refuses the whole screen otherwise. The renderer's adapter
+     * names the typed one where the property asks for another type; each runs as the function itself,
+     * its answer as the type asked for ([Expressions.asked]).
      */
     private fun typed(): List<A2uiFunction> =
-        Expressions.names.sorted().filter { BaseProfile.functionReturnTypes[it] == ANY }.flatMap { name ->
-            Expressions.answerTypes.map { type ->
-                expression(name, Expressions.typedName(name, type), A2uiFunctionReturnType.entries.single { it.value == type })
-            }
-        }
-
-    private const val ANY = "any"
+        Expressions.names.sorted().flatMap { name -> Expressions.otherTypes(name).map { type -> expression(name, type) } }
 
     /**
      * The engine's schema for a call, from its argument names alone: the validator has checked the
@@ -69,22 +64,27 @@ internal object BaseFunctions {
 
     private fun definition(name: String, returns: A2uiFunctionReturnType, argumentNames: Set<String>) = object : A2uiFunctionDefinition {
         override val name: String = name
-        override val description: String = "Orchel base catalog function $name"
+        override val description: String = "Orchel catalog function $name"
         override val argumentSchema: A2uiSchema = arguments(argumentNames)
         override val returnType: A2uiFunctionReturnType = returns
         override val acceptsUnresolvedArguments: Boolean = true
     }
 
-    /** The expression [name], registered as [registered] answering [returns]. */
-    private fun expression(name: String, registered: String = name, returns: A2uiFunctionReturnType = returnType(name)) = object : A2uiFunction {
-        override val definition: A2uiFunctionDefinition = definition(registered, returns, setOf(Expressions.SEALED_ARGS))
+    /** The expression [name], or it answering as [asked] under its typed name. */
+    private fun expression(name: String, asked: String? = null) = object : A2uiFunction {
+        override val definition: A2uiFunctionDefinition = definition(
+            asked?.let { Expressions.typedName(name, it) } ?: name,
+            asked?.let { type -> A2uiFunctionReturnType.entries.single { it.value == type } } ?: returnType(name),
+            setOf(Expressions.SEALED_ARGS),
+        )
 
         override fun execute(args: Map<String, Any>, executionContext: A2uiExecutionContext): Any? {
             val written = (args[Expressions.SEALED_ARGS] as? String)?.let(Json::parseToJsonElement) ?: return null
             val call = JsonObject(mapOf(A2ui.CALL to JsonPrimitive(name), "args" to written))
             val data = plainToJson(executionContext.resolveValue(ROOT))
             val item = executionContext.dataPath.takeUnless { it.normalizedPath == ROOT.normalizedPath }?.let { plainToJson(executionContext.resolveValue(it)) }
-            return Expressions.evaluate(call, data, item).toPlain()
+            val answer = Expressions.evaluate(call, data, item)
+            return (if (asked == null) answer else Expressions.asked(answer, asked)).toPlain()
         }
     }
 

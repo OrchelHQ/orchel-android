@@ -68,7 +68,8 @@ class IconBook private constructor(val icons: ReleaseIcons) {
     internal class Shape(val spec: IconPath, val path: Path)
 
     private fun shapes(paths: List<IconPath>): List<Shape> = paths.map { spec ->
-        val path = PathParser().parsePathString(spec.d).toPath()
+        // The release's check reads every path to its end; one this parser still will not take draws nothing.
+        val path = runCatching { PathParser().parsePathString(spec.d).toPath() }.getOrElse { Path() }
         path.fillType = if (spec.evenOdd) PathFillType.EvenOdd else PathFillType.NonZero
         Shape(spec, path)
     }

@@ -45,7 +45,8 @@ data class EgressEvent(
  * failure and blocked destination, recorded even when nothing is ever sent or received. On the JVM it
  * is also OkHttp's event listener, so DNS lookups and connection attempts are in it too; on iOS the
  * call-level steps are recorded around Swift's stack ([RecordedExchange]). Bounded; the oldest events
- * are dropped past [capacity]. The privacy canaries read it on both platforms.
+ * are dropped past [capacity]. A file's id is never kept: a star stands for it in the path. The privacy
+ * canaries read it on both platforms.
  */
 expect class EgressLedger(capacity: Int = 1024) {
     val snapshot: List<EgressEvent>
@@ -76,7 +77,12 @@ internal class EgressEvents(private val capacity: Int) {
 
     fun record(event: EgressEvent) = lock.withLock {
         if (events.size >= capacity) events.removeFirst()
-        events.addLast(event)
+        events.addLast(event.path?.let { event.copy(path = FILE_IDS.replace(it, "$1*")) } ?: event)
+    }
+
+    private companion object {
+        /** A file's id, and the load it is read under, in a file route's path (app-files): the ledger keeps neither. */
+        val FILE_IDS = Regex("(/files/|/loads/)[^/]+")
     }
 }
 

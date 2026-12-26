@@ -30,6 +30,12 @@ import com.orchel.core.diagnostics.DiagnosticsSink
 import com.orchel.core.expr.Expressions
 import com.orchel.core.expr.LocalActions
 import com.orchel.core.expr.Visibility
+import com.orchel.core.files.AppFiles
+import com.orchel.core.files.FileProblem
+import com.orchel.core.files.FileSending
+import com.orchel.core.files.FilesFirst
+import com.orchel.core.files.StoredFile
+import com.orchel.core.files.StoredFiles
 import com.orchel.core.flow.BackStack
 import com.orchel.core.flow.Navigator
 import com.orchel.core.flow.Panes
@@ -57,6 +63,7 @@ import com.orchel.core.state.ScopeState
 import com.orchel.core.state.SizeClass
 import com.orchel.core.state.StateEgress
 import com.orchel.core.state.StateEngine
+import com.orchel.core.state.string
 import com.orchel.core.state.StatePaths
 import com.orchel.core.state.WindowClasses
 import com.orchel.core.state.WindowSize
@@ -68,6 +75,7 @@ import com.orchel.core.transport.FailureCode
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -124,6 +132,17 @@ import kotlinx.serialization.json.JsonPrimitive
  * so a parent stays as it is until it is uncovered. While a surface on screen reloads it stays there,
  * and an action or a navigate tapped on it is ignored, as what it names may already be superseded.
  *
+ * An action whose arguments are picked files has them sent first (app-files; [files]). From the press
+ * until its answer the control is busy, and [sending] says how far the files have got. Leaving the
+ * screen does not take the press back, as it does not for an action in flight: the files go on, whatever
+ * is on screen, and then the action, by the load it was pressed on, so nothing that arrived is lost. Two
+ * things end it: [cancelSending], and leaving a consequential action's screen, whose sheet would
+ * otherwise open over another one. A load is good for an hour, so after a long upload the trust zone may
+ * no longer know it: the screen then loads again and the action goes once more, without sending its
+ * files again, if the same person still has that screen on top with the same arguments in it; otherwise a
+ * notice says the change was not made. While files are on their way their own screen does not load again;
+ * every other one does.
+ *
  * Across process death (persistence-and-restoration) whose the stack is, its routes and
  * handles and each surface's drafts and presentation are kept in [saved], the platform's saved
  * state, and nowhere else: nothing that proves who they are, and nothing for anybody else. Restoring loads every surface again by its handle, the ones above the
@@ -175,12 +194,16 @@ class FlowController(
     private val people: PeopleSource? = null,
     /** The Google sheet, from the optional `account-google` module; null where the app has none. */
     google: ProviderSignIn? = null,
+    /** Apple's sheet, from the iOS SDK's `OrchelAccountApple` library; null where the app has none, and on Android. */
+    apple: ProviderSignIn? = null,
     /** The device capabilities the host installed (device-capabilities); none by default, so a device event answers `unavailable`. */
     private val plugins: ShellPlugins = ShellPlugins(),
     /** Where definitions come from: the release the phone holds. */
     composer: SurfaceComposer = ReleaseComposer(bundles),
     /** The root's scroll container, as the platform holds it. */
     private val rootScroll: RootScroll = RootScroll.Memory(),
+    /** The files the app's actions send and its records hold (app-files); null sends and opens none. */
+    private val files: AppFiles? = null,
 ) {
     private val _state = MutableStateFlow(ShellUiState())
     val state: StateFlow<ShellUiState> = _state.asStateFlow()
@@ -259,18 +282,24 @@ class FlowController(
     /** Compose, validate, draw, ask, hydrate: the one pipeline lives in core so the privacy suite drives the same code. */
     private val loader = SurfaceLoader(
         composer, backend, this.diagnostics, { engine.scopes }, { bundles.activeFlow() }, { bundles.activeActions() },
-        drawable = { name -> bundles.activeBundle()?.drawable(name) ?: (name in BaseProfile.components) },
+        drawable = { name -> bundles.activeBundle()?.drawable(name) ?: (name in BaseProfile.componentDigests) },
         onRejected = bundles::reportRefused,
-        onAnswered = { guestTaken = true },
+        onAnswered = {
+            guestTaken = true
+            bundles.backendAnswered()
+        },
     )
 
-    private val accountRequests = people?.accounts?.let { AccountRequests(it, google, scope, this.diagnostics) }
+    private val accountRequests = people?.accounts?.let { AccountRequests(it, google, apple, scope, this.diagnostics) }
 
     private val watch = AppWatch(scope, now, wait, readChannel = ::hearChannel, wake = backend::wake)
 
-    /** The device events of the surfaces on the stack; what a plugin answers is shown on its entry while that entry is drawn. */
-    private val devices = DeviceRequests(plugins, scope, engine) { entry, path, value ->
-        stack.toList().firstOrNull { it.id == entry && shown(it) }?.let { sink.hydrate(it.surfaceId, path, value) }
+    /** The device events of the surfaces on the stack; what a plugin answers, and what is computed from it (native-reach), is shown on its entry while that entry is drawn. */
+    private val devices = DeviceRequests(plugins, scope, engine, ::openStored) { entry, written ->
+        stack.toList().firstOrNull { it.id == entry && shown(it) }?.let { on ->
+            for ((path, value) in written) sink.hydrate(on.surfaceId, path, value)
+            hydrateDrafts(on, on.surfaceId, computedOnly = true)
+        }
     }
 
     init {
@@ -435,12 +464,12 @@ class FlowController(
      * the new one is drawn by the loads after it arrives.
      */
     private suspend fun hearChannel(opening: Boolean) {
-        if (bundles.readChannel() == ChannelOutcome.Heard) {
+        if (bundles.readChannel() == ChannelOutcome.Heard || bundles.overdue) {
             availabilityChanged()
             judgeStack()
         }
         val named = bundles.named()
-        if (named == null || named == bundles.activeRef()) return checkpoint(SyncOutcome.Unchanged)
+        if (named == null || bundles.isCurrent(named)) return checkpoint(SyncOutcome.Unchanged)
         val sync = scope.launch {
             val outcome = bundles.sync()
             checkpoint(outcome)
@@ -777,6 +806,11 @@ class FlowController(
         lastSequence = 0
         sessionValuesRead = false
         actions.clear()
+        files?.signedOut()
+        sends.values.forEach { it.job?.cancel() }
+        sends.clear()
+        _sending.value = emptyList()
+        barRule.clear()
         writtenValues = null
         shownValues = emptyMap()
         renderedOverlays = emptyMap()
@@ -828,7 +862,7 @@ class FlowController(
             profile = BaseProfile.BUNDLE_PROFILE,
             scopeVersion = engine.scopes.version,
             entries = entries.map { e ->
-                val kept = surfaces[e.id]?.let { SavedStacks.keep(it, except = bundles.activeActions().argumentPathsOf(e.surfaceId) + accountPathsOf(e)) }
+                val kept = surfaces[e.id]?.let { SavedStacks.keep(it, except = bundles.activeActions().argumentPathsOf(e.surfaceId) + accountPathsOf(e) + DeviceEvents.transientLeaves(it.schema.schema)) }
                 SavedEntry(e.route, e.surfaceId, e.handle, kept.orEmpty())
             },
         )
@@ -1003,6 +1037,22 @@ class FlowController(
 
     fun cancelAccountDelete() = accountRequests?.cancelDelete() ?: Unit
 
+    /**
+     * Whether a screen now drawn holds something private: a `sensitive` or `secret` leaf in its scope, or
+     * a password or one-time-code field. The shells keep it out of the system's pictures of the app (the
+     * app switcher's).
+     */
+    fun screenIsPrivate(): Boolean {
+        val layout = _panes.value
+        return (if (layout.main == null) listOfNotNull(stack.top) else listOfNotNull(layout.main, layout.beside)).any(::isPrivate)
+    }
+
+    /** [screenIsPrivate] for one [entry]. */
+    fun isPrivate(entry: StackEntry): Boolean =
+        engine.scopes.surface(entry.surfaceId)?.holdsPrivate == true || drawnOf(entry)?.components.orEmpty().any {
+            it.string("component") == "TextField" && it.string("variant") in PRIVATE_FIELDS
+        }
+
     private fun accountPathsOf(entry: StackEntry): Set<String> =
         if (accountRequests == null) emptySet() else drawnOf(entry)?.let { AccountEvents.paths(it.components) }.orEmpty()
 
@@ -1019,6 +1069,8 @@ class FlowController(
             "signedIn" to JsonPrimitive(view.signedIn),
             "guest" to JsonPrimitive(view.guest),
             "waitSeconds" to JsonPrimitive(view.waitSeconds),
+            "google" to JsonPrimitive(view.google),
+            "apple" to JsonPrimitive(view.apple),
         )
         for ((leaf, value) in leaves) {
             if (engine.write(StateEngine.Target.App, Writer.SDK, "$ACCOUNT/$leaf", value) !is WriteResult.Committed) continue
@@ -1305,23 +1357,195 @@ class FlowController(
         val load = committedOf(top) ?: return null
         val scope = engine.snapshot.value.surfaces[top.id] ?: return null
         (diagnostics as? DevelopmentCheckpoints)?.checkpoint(DevelopmentStage.ACTION_INVOKED, loadId = load.loadId, action = action.name)
-        val arguments = ActionArguments.read(action, scope, if (action.arguments.isEmpty()) emptySet() else hiddenInputs(load, scope))
-        val succeeded = { onSucceeded(top, action) }
-        val undone = { settled(top, action) }
-        val id = when (action.target) {
-            ActionTarget.LOAD -> {
-                if (position != null) return none(AppEvent.ACTION_UNREGISTERED)
-                actions.invoke(action, load.loadId, arguments = arguments, onSucceeded = succeeded, onUndone = undone)
-            }
+        val item = when (action.target) {
+            ActionTarget.LOAD -> if (position != null) return none(AppEvent.ACTION_UNREGISTERED) else null
             ActionTarget.ITEM -> {
                 val list = action.list
                 if (position == null || list == null) return none(AppEvent.ACTION_UNREGISTERED)
                 if (!StateEgress.mayLeaveDevice(scope, "$list/$position/${BaseProfile.Handle.ITEM_PROPERTY}")) return null
-                val item = scope.read("$list/$position") as? JsonObject ?: return null
-                actions.invoke(action, load.loadId, position, item, arguments, onSucceeded = succeeded, onUndone = undone)
+                scope.read("$list/$position") as? JsonObject ?: return null
             }
         }
+        val press = Press(top, action, load.loadId, position, item, argumentsOf(action, load, scope))
+        val handles = ActionArguments.files(action).filterTo(mutableSetOf()) { it in press.arguments }
+        val id = if (handles.isEmpty()) invoke(press, press.arguments) else sendFirst(press, handles)
         return id?.let { InvocationWait(it, action, actions.view) }
+    }
+
+    /** A declared action as the person raised it: on what, and with what they had typed and picked then. */
+    private class Press(
+        val entry: StackEntry,
+        val action: DeclaredAction,
+        val loadId: String,
+        val position: Int?,
+        val item: JsonObject?,
+        val arguments: Map<String, JsonPrimitive>,
+    ) {
+        /** The same press by the load [loadId] of its screen, or null when the item or the arguments there are others. */
+        fun by(loadId: String, item: JsonObject?, arguments: Map<String, JsonPrimitive>): Press? =
+            Press(entry, action, loadId, position, item, arguments).takeIf { arguments == this.arguments && said(item) == said(this.item) }
+
+        /** What an item says: a stored file in it has an address of its own in each load. */
+        private fun said(item: JsonObject?): String? = item?.let { StoredFiles.withoutLoads(it.toString()) }
+    }
+
+    private fun argumentsOf(action: DeclaredAction, load: CommittedLoad, scope: ScopeState): Map<String, JsonPrimitive> =
+        ActionArguments.read(action, scope, if (action.arguments.isEmpty()) emptySet() else hiddenInputs(load, scope))
+
+    private fun invoke(press: Press, arguments: Map<String, JsonPrimitive>, sent: Long? = null, onLoadGone: (() -> Unit)? = null): Long? = actions.invoke(
+        press.action, press.loadId, press.position, press.item, arguments,
+        onUndone = { settled(press.entry, press.action) },
+        sending = sent,
+        onLoadGone = onLoadGone,
+        onSucceeded = {
+            // By what was picked, not by the ids it was sent with: that is what an upload is kept under.
+            if (sent != null) files?.uploads?.answered(press.action.name, press.arguments)
+            if (sent != null) clearSent(press)
+            // A long upload's action does not take the person away from where they went meanwhile.
+            onSucceeded(press.entry, press.action, opens = sent == null || stack.top === press.entry)
+        },
+    )
+
+    // -- an action's files first (app-files) --------------------------------------------------------
+
+    private class Sending(val press: Press) {
+        val files = FileSending()
+        var job: Job? = null
+
+        /** The files arrived, and the screen loads again for the action. */
+        var again = false
+    }
+
+    private val sends = linkedMapOf<Long, Sending>()
+    private val _sending = MutableStateFlow<List<ActionSending>>(emptyList())
+
+    /** The pressed actions whose files are on their way and how far they have got, oldest first. */
+    val sending: StateFlow<List<ActionSending>> = _sending.asStateFlow()
+
+    private val barRule = SendingBarRule(scope)
+
+    /** What to draw of [sending], over all of it: null while there is nothing to say. Its Cancel is [cancelNewestSending]. */
+    val sendingBar: StateFlow<SendingBar?> get() = barRule.bar
+
+    /** The person gave up on the files of invocation [id]: nothing more of them is sent, what arrived is dropped, and the action does not run. */
+    fun cancelSending(id: Long) {
+        val one = sends[id] ?: return
+        one.files.cancel()
+        // Its files are there already, and it waits for its screen.
+        if (one.again) {
+            one.job?.cancel()
+            notSent(id)
+        }
+    }
+
+    /** [sendingBar]'s Cancel: gives up on the press made last of those on their way. */
+    fun cancelNewestSending() {
+        sends.filterValues { it.again || !it.files.ended }.keys.maxOrNull()?.let(::cancelSending)
+    }
+
+    /** What a record's file field came to (app-files): a picture draws it, and `device.open` shows it. */
+    suspend fun openStored(value: String?): StoredFile = files?.stored?.open(person, value) ?: StoredFile.NotAFile
+
+    /**
+     * Sends the files of [press], its arguments [handles], and then invokes it; the id is the invocation's
+     * from now on. It stays in [sends] until the action is with the queue, or is not to be.
+     */
+    private fun sendFirst(press: Press, handles: Set<String>): Long? {
+        val uploads = files?.uploads ?: return null.also { actions.notSent(press.action, FileProblem.FILE_REFUSED.name) }
+        if (sends.values.any { it.press.entry === press.entry && it.press.action.name == press.action.name && it.press.position == press.position }) return null
+        val id = actions.startSending(press.action, press.loadId, press.position, press.arguments) ?: return null
+        val gen = generation
+        val one = Sending(press)
+        sends[id] = one
+        showSending()
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val progress = launch { one.files.progress.collect { showSending() } }
+            val first = try {
+                uploads.sendFirst(person, press.action.name, press.arguments, handles, one.files)
+            } finally {
+                progress.cancel()
+            }
+            if (gen != generation) return@launch
+            when (first) {
+                is FilesFirst.Ready -> invokeSent(id, press, first.arguments) { invokeAgain(id, one, first.arguments) }
+                is FilesFirst.NotSent -> when (first.problem) {
+                    FileProblem.CANCELLED -> notSent(id)
+                    FileProblem.SIGN_IN_REQUIRED -> signInLost()
+                    else -> notSent(id, first.problem.name)
+                }
+            }
+        }
+        one.job = job
+        job.start()
+        return id
+    }
+
+    private fun showSending(arrived: Long? = null) {
+        _sending.value = sends.map { (id, one) -> one.files.progress.value.let { ActionSending(id, one.press.action.name, it?.sent ?: 0, it?.total ?: 0) } }
+        barRule.update(_sending.value, arrived)
+    }
+
+    private fun notSent(id: Long, code: String? = null) {
+        sends -= id
+        showSending()
+        actions.stopSending(id, code)
+    }
+
+    private fun invokeSent(id: Long, press: Press, arguments: Map<String, JsonPrimitive>, onLoadGone: (() -> Unit)? = null) {
+        sends -= id
+        showSending(arrived = id)
+        if (invoke(press, arguments, id, onLoadGone) == null) actions.stopSending(id)
+    }
+
+    /**
+     * The files of [one] arrived but its load is gone: its screen loads again, once, and the action goes by
+     * the new load with the files the backend has ([arguments]), if it is still what the person sees.
+     */
+    private fun invokeAgain(id: Long, one: Sending, arguments: Map<String, JsonPrimitive>) {
+        val gen = generation
+        val press = one.press
+        val entry = press.entry
+        if (stack.top !== entry) return notSent(id, FailureCode.HANDLE_INVALID.name)
+        one.again = true
+        sends[id] = one
+        showSending()
+        one.job = scope.launch {
+            val load = loadedAgain(entry)
+            if (gen != generation) return@launch
+            val held = engine.snapshot.value.surfaces[entry.id]
+            val fresh = if (load == null || held == null || stack.top !== entry) null else {
+                val item = press.position?.let { held.read("${press.action.list}/$it") as? JsonObject }
+                press.by(load.loadId, item, argumentsOf(press.action, load, held))
+            }
+            if (fresh == null) notSent(id, FailureCode.HANDLE_INVALID.name) else invokeSent(id, fresh, arguments)
+        }
+    }
+
+    /** [entry], on top, loads again now, whatever waits for it; its new load, or null when none was committed. */
+    private suspend fun loadedAgain(entry: StackEntry): CommittedLoad? {
+        val before = committedOf(entry) ?: return null
+        entry.stale = false
+        val view = entry.view
+        if (view == null) {
+            load()
+            _state.first { it.status != ShellStatus.Loading }
+        } else {
+            view.reload()
+            view.reloading.first { !it }
+        }
+        return committedOf(entry)?.takeIf { it !== before }
+    }
+
+    /**
+     * [entry] left the stack: a consequential action pressed on it opens no sheet over what is there now,
+     * and one that waits for [entry] to load again can wait no more.
+     */
+    private fun left(entry: StackEntry) {
+        for ((id, one) in sends.toMap()) {
+            if (one.press.entry !== entry || !one.again && one.press.action.effect != BaseProfile.Effect.CONSEQUENTIAL) continue
+            one.job?.cancel()
+            notSent(id, FailureCode.HANDLE_INVALID.name.takeIf { one.again })
+        }
     }
 
     /** Counts [event] value-free; nothing was started. */
@@ -1406,7 +1630,7 @@ class FlowController(
     }
 
     /** The trust zone took [action], invoked from [entry]: what the person typed for it goes, what it changed is marked, then its declared route opens. */
-    private fun onSucceeded(entry: StackEntry, action: DeclaredAction) {
+    private fun onSucceeded(entry: StackEntry, action: DeclaredAction, opens: Boolean) {
         // What the person typed goes once it has done its job; what a plugin wrote stays (device-capabilities).
         val paths = engine.snapshot.value.surfaces[entry.id]?.schema?.schema.let { schema ->
             ActionArguments.paths(action).filter { StatePaths.nodeAt(schema, it)?.let(StatePaths::writerOf) == Writer.USER }
@@ -1424,7 +1648,24 @@ class FlowController(
                 }
             }
         }
-        settled(entry, action) { action.after?.let { after -> openAfter(after, action) } }
+        settled(entry, action) { action.after?.takeIf { opens }?.let { after -> openAfter(after, action) } }
+    }
+
+    /**
+     * The files [press] sent are the record's now (app-files): what the form held of each goes, its name and
+     * status with it, or the next press would send it again. One picked in its place meanwhile stays.
+     */
+    private fun clearSent(press: Press) {
+        val entry = press.entry
+        val state = engine.snapshot.value.surfaces[entry.id] ?: return
+        val schema = state.schema.schema
+        val targets = ActionArguments.files(press.action).filter { it in press.arguments }.mapNotNull { name ->
+            press.action.arguments.getValue(name).path.takeIf { DeviceEvents.isPickedFile(schema, it) && state.read(it) == press.arguments[name] }
+        }.map { it.substringBeforeLast('/') + "/" }
+        val paths = DeviceEvents.targetLeaves(schema).filter { leaf -> targets.any(leaf::startsWith) }
+        if (paths.isEmpty() || engine.clear(StateEngine.Target.Surface(entry.id), Writer.SDK, paths) !is WriteResult.Committed) return
+        for (path in paths) sink.hydrate(entry.surfaceId, path, JsonNull)
+        hydrateDrafts(entry, entry.surfaceId, computedOnly = true)
     }
 
     /**
@@ -1448,7 +1689,8 @@ class FlowController(
         reloadHeld = false
         val top = stack.top ?: return
         if (!top.stale) return
-        if (!actions.view.value.idle) {
+        // Files on their way end in an action that names their own screen's load, and no other's (app-files).
+        if (!actions.view.value.idle || sends.values.any { it.press.entry === top }) {
             reloadHeld = true
             return
         }
@@ -1519,6 +1761,7 @@ class FlowController(
     private fun dropRoot() {
         disposeEmptyPane()
         val root = stack.clear().singleOrNull() ?: return
+        left(root)
         clearRoot()
         engine.closeSurface(root.id)
         rootScroll.reset(0)
@@ -1797,6 +2040,7 @@ class FlowController(
 
     private fun pop(): StackEntry? {
         val popped = stack.pop() ?: return null
+        left(popped)
         committedOf(popped)?.let { actions.forgetLoad(it.loadId) }
         popped.view?.dispose()
         engine.closeSurface(popped.id)
@@ -1821,6 +2065,8 @@ class FlowController(
         /** How long the root waits for the release the channel gives this install to arrive and verify. */
         private val BUNDLE_WAIT = 2.seconds
         private const val VIEW_SCROLL = "/view/scroll"
+        /** The `TextField` variants whose text nobody else should read off the screen. */
+        private val PRIVATE_FIELDS = setOf("password", "oneTimeCode")
         private const val FLOW_MOUNT = "/_flow"
         private const val FLOW_DEPTH = "/depth"
         private const val SESSION_SUBJECT = "/subject"

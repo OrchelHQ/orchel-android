@@ -18,8 +18,10 @@ import org.gradle.api.tasks.TaskProvider
  * - **Baseline and pins**, in every build: the release the app carries, from `bundles/<profile>/baseline`
  *   in the baseline's layout, as the assets `orchel/baseline/` with the parts an Android device reads,
  *   each checked against its hash ([OrchelHostExtension.baseline], [PrepareBaseline]), and the project's
- *   signing keys as `signing/keys.json` when it has them. A release build (any build type that is not
- *   debuggable) always carries a baseline and fails without one, naming the missing index.
+ *   signing keys as `signing/keys.json` ([PrepareSigningPins]). A release build (any build type that is
+ *   not debuggable) always carries both and fails without either, naming the missing index or the pins
+ *   file; it also fails on pins that list the development key, which anyone can sign with, so a build
+ *   that ships never trusts it. A debug build carries the pins when the project has them.
  * - **Build inputs**, with `-Porchel.buildInputs=<file>` or `ORCHEL_BUILD_INPUTS` (a path relative to the
  *   host's Gradle root, or absolute; `orchel.build-inputs/1`): the application ID, version code and name
  *   on the default config, the upload key as every release build type's signing config (passwords read
@@ -117,6 +119,8 @@ class OrchelHostPlugin : Plugin<Project> {
 
             val keys = project.tasks.register("prepare${name}SigningPins", PrepareSigningPins::class.java) {
                 pins.from(host.signingPins)
+                // A release build never trusts the development key: it fails without the project's own pins.
+                release.set(variant.buildType in releaseBuildTypes)
             }
             assets.addGeneratedSourceDirectory(keys, PrepareSigningPins::outputDir)
             prepared += keys

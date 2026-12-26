@@ -82,8 +82,9 @@ sealed interface SyncOutcome {
  * checked again. A part or template that fails, on opening or in that check, is reported and the
  * release refused from the next start, which steps down to the previous version or the baseline.
  *
- * The channel and indexes verify under the keys [trust] holds (registry-signing-keys): by default the development key
- * alone; a hosted project's host passes `BundleTrust.fromPins(<its signing/keys.json>)`. One
+ * The channel and indexes verify under the keys [trust] holds (registry-signing-keys), which the host
+ * always names: `BundleTrust.fromPins(<its signing/keys.json>)`, and the development key only in a debug
+ * build with no pins (Android's shell chooses with `bundleTrust(context)`). One
  * naming a key not yet trusted makes the manager read the Registry's keys document once and follow its
  * endorsements; learned keys are kept in the [store]'s folder and learned again at [restore].
  *
@@ -94,7 +95,7 @@ class BundleManager(
     private val client: BundleClient,
     private val store: BundleStore,
     private val diagnostics: DiagnosticsSink,
-    trust: BundleTrust = BundleTrust.development(),
+    trust: BundleTrust,
     private val baseline: BundleBaseline? = null,
     /**
      * The profile whose channel and releases this app follows. Left out, it is the baseline's, which a
@@ -110,7 +111,7 @@ class BundleManager(
     private val concurrency: Int = 4,
     /** How many screens parts are kept open at once (lazy-release). */
     private val openParts: Int = ReleaseScreens.OPEN_PARTS,
-    /** The clock a day's reports are counted by. */
+    /** The wall clock a day's reports are counted by, and the time since the channel was heard. */
     clock: Clock = Clock.System,
 ) {
     @Volatile
@@ -121,8 +122,11 @@ class BundleManager(
     private var pendingVersion: Int? = null
 
     private val mutex = Mutex()
+
+    /** What the pins say of this build, when it follows the environment they were written for (release-trust). */
+    private val build = trust.build?.takeIf { it.environment == client.environment }
     private val keys = KeyRing(client, store, trust, dispatcher)
-    private val channels = ChannelKeeper(client, store, keys, dispatcher)
+    private val channels = ChannelKeeper(client, store, keys, dispatcher, clock, build?.channelFloor)
     private val reports = DeviceReports(client, store, dispatcher, clock)
 
     /** The baseline's release once read and verified; read once per process. */
@@ -132,6 +136,14 @@ class BundleManager(
     /** The profile whose channel is read: the host's, else the baseline's or the kept releases'; known from [restore] on. */
     @Volatile
     private var followed: String? = profile
+
+    /** The app's own backend has answered in this process, so the phone is online. */
+    @Volatile
+    private var answered = false
+
+    init {
+        build?.readKey?.let(client::readWith)
+    }
 
     private val platform: String get() = advertisement().sdk.platform
 
@@ -242,7 +254,26 @@ class BundleManager(
     private fun facts(): RuleFacts? = channels.channel?.let { RuleFacts(it.flags, locale(), BaseProfile.catalogId) }
 
     /** Every route of the active flow that is off now, with the form of its rule ([ScreenRules.offRoutes]). */
-    fun offRoutes(): Map<String, String> = active?.let { ScreenRules.offRoutes(it.rules, facts()) }.orEmpty()
+    fun offRoutes(): Map<String, String> = active?.let { ScreenRules.offRoutes(it.rules, facts()) + heldBack(it) }.orEmpty()
+
+    /**
+     * Whether the screens a flag can stop are held back (release-trust): the environment has not been heard
+     * for a week ([ChannelKeeper.OVERDUE]) though the app's own backend answers, so whoever is in the way
+     * is not the network. Judged at each read of the channel. A phone that is offline and an app with no
+     * backend are never held to it.
+     */
+    @Volatile
+    var overdue: Boolean = false
+        private set
+
+    /** The app's own backend answered a load. */
+    fun backendAnswered() {
+        answered = true
+    }
+
+    /** While [overdue], every route a flag can stop, as stopped. The first screen and the sign-in carry no rule in any flow this app takes, so nobody is locked out. */
+    private fun heldBack(bundle: VerifiedBundle): Map<String, String> =
+        if (overdue) ScreenRules.stoppable(bundle.rules).associateWith { ScreenRules.OFF_WHEN } else emptyMap()
 
     /** The form under which [route] of the active flow is off now, or null when it is on. */
     fun offForm(route: String): String? = offRoutes()[route]
@@ -252,7 +283,7 @@ class BundleManager(
 
     /**
      * Reads the environment's channel once. A good one is in force at once and is kept; anything else
-     * changes nothing. It activates no release: [sync] does.
+     * changes nothing but, in time, whether the environment is [overdue]. It activates no release: [sync] does.
      */
     suspend fun readChannel(): ChannelOutcome {
         val following = followed
@@ -266,6 +297,9 @@ class BundleManager(
             }
             is ChannelOutcome.Unavailable -> diagnostics.emit(AppEvent.CHANNEL_UNAVAILABLE, outcome.code)
         }
+        val late = answered && channels.isOverdue
+        if (late && !overdue) diagnostics.emit(AppEvent.CHANNEL_OVERDUE)
+        overdue = late
         return outcome
     }
 
@@ -399,7 +433,7 @@ class BundleManager(
             refused = initial.refused?.takeIf { it == current.version },
         )
         if (state != initial) withContext(dispatcher) { store.writeState(state) }
-        if (current == active?.ref) return SyncOutcome.Unchanged
+        if (isCurrent(current)) return SyncOutcome.Unchanged
         if (current.version == state.refused) return SyncOutcome.Refused(current, BundleFinding.BUNDLE_START)
         try {
             deliver(current, state)
@@ -408,14 +442,24 @@ class BundleManager(
         }
     }
 
+    /** Whether the kept index of [version] is signed by a key revoked since: it is taken again, signed by another. */
+    private suspend fun signerRevoked(version: Int): Boolean =
+        keys.trust.anyRevoked && withContext(dispatcher) { store.index(version)?.let { keys.trust.revoked(it.keyId) } == true }
+
+    /** Whether [sync] has nothing to do for [ref]: it is the active release, and the key that signed it is still trusted. */
+    suspend fun isCurrent(ref: BundleRef): Boolean = ref == active?.ref && !signerRevoked(ref.version)
+
     private suspend fun deliver(current: BundleRef, state: BundleState): SyncOutcome {
-        val release = when (val held = withContext(dispatcher) { heldIndex(current.profile, current.version) }) {
+        val held = if (signerRevoked(current.version)) Held.None else withContext(dispatcher) { heldIndex(current.profile, current.version) }
+        val release = when (held) {
             is Held.Release -> held.release
             Held.None -> when (val fetched = fetchIndex(current)) {
                 is Fetch.Got -> fetched.release
                 is Fetch.Done -> return fetched.outcome
             }
         }
+        // The release already running, signed again: its new signature is kept and nothing else changes.
+        if (current == active?.ref && release.digest == active?.screens?.release?.digest) return SyncOutcome.Unchanged
         val needed = release.needed(platform)
         withContext(dispatcher) { store.dropStagedExcept(release.hashes(platform)) }
         val inBaseline = baselineRelease?.hashes(platform).orEmpty()
@@ -547,13 +591,13 @@ class BundleManager(
 
     /**
      * The index of [version], held: kept in the store (its signature checked again under the key it
-     * names) or the baseline's own. A kept index that no longer verifies is dropped.
+     * names, revoked since or not) or the baseline's own. A kept index that no longer verifies is dropped.
      */
     private suspend fun heldIndex(profile: String?, version: Int): Held {
         keys.restore()
         store.index(version)?.let { kept ->
             val ref = profile?.let { BundleRef(it, version) }
-            val index = if (BundleParts.signed(kept.bytes, kept.signature, kept.keyId, keys.trust)) {
+            val index = if (BundleParts.held(kept.bytes, kept.signature, kept.keyId, keys.trust)) {
                 (BundleParts.index(ref, kept.bytes) as? BundleParts.Result.Ok)?.value
             } else {
                 null

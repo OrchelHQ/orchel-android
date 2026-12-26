@@ -15,6 +15,7 @@ sealed interface AccountRequest {
     data class RequestCode(val emailPath: String) : AccountRequest
     data class SignInWithCode(val emailPath: String, val codePath: String) : AccountRequest
     data object SignInWithGoogle : AccountRequest
+    data object SignInWithApple : AccountRequest
     data object SignInAsGuest : AccountRequest
     data object SignOut : AccountRequest
     data object SignOutEverywhere : AccountRequest
@@ -51,6 +52,7 @@ object AccountEvents {
                     if (context.keys == setOf("method", "email", "code") && email != null && code != null) AccountRequest.SignInWithCode(email, code) else null
                 }
                 "google" -> AccountRequest.SignInWithGoogle.takeIf { context.keys == setOf("method") }
+                "apple" -> AccountRequest.SignInWithApple.takeIf { context.keys == setOf("method") }
                 "guest" -> AccountRequest.SignInAsGuest.takeIf { context.keys == setOf("method") }
                 else -> null
             }

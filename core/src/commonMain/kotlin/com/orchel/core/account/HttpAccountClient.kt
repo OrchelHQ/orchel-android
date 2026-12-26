@@ -50,6 +50,9 @@ class HttpAccountClient(
 
     override suspend fun google(idToken: String, nonce: String) = signedIn(post("google") { put("idToken", idToken); put("nonce", nonce) })
 
+    override suspend fun apple(idToken: String, nonce: String, authorizationCode: String) =
+        signedIn(post("apple") { put("idToken", idToken); put("nonce", nonce); put("authorizationCode", authorizationCode) })
+
     override suspend fun guest() = signedIn(post("guest"))
 
     override suspend fun renew(token: DeviceToken) = call(post("session", token), CredentialBody.serializer()) {
@@ -168,6 +171,7 @@ class HttpAccountClient(
             AccountCode.SESSION_REQUIRED, AccountCode.CODE_INVALID, AccountCode.TOKEN_INVALID, AccountCode.METHOD_OFF,
             AccountCode.EMAIL_CODE_REQUIRED, AccountCode.TOO_MANY, AccountCode.MAIL_CAP, AccountCode.MAIL_UNAVAILABLE,
             AccountCode.FRESH_SIGN_IN_REQUIRED, AccountCode.REQUEST_INVALID, AccountCode.ACCOUNT_DELETING, AccountCode.SIGN_IN_OFF,
-        ).associateBy { it.name }
+            AccountCode.PROVIDER_UNAVAILABLE,
+        ).associateBy { it.name } + ("INVALID" to AccountCode.REQUEST_INVALID) // Apple's route says it so.
     }
 }

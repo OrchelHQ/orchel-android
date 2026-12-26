@@ -32,7 +32,13 @@ internal object SwiftPlugins {
     }
 
     private fun adapter(plugin: ShellPlugin) = DevicePlugin { request ->
-        val text = JsonObject(mapOf("event" to JsonPrimitive(request.event), "context" to request.context)).toString()
+        val text = JsonObject(
+            buildMap {
+                put("event", JsonPrimitive(request.event))
+                put("context", request.context)
+                request.file?.let { put("file", JsonObject(mapOf("path" to it.path, "name" to it.name, "contentType" to it.contentType).mapValues { (_, text) -> JsonPrimitive(text) })) }
+            },
+        ).toString()
         suspendCancellableCoroutine { waiting ->
             val answered = AtomicInt(0)
             plugin.run(text) { answer ->

@@ -8,6 +8,8 @@ import com.orchel.core.account.AccountSession
 import com.orchel.core.account.HttpAccountClient
 import com.orchel.core.account.KeptAccount
 import com.orchel.core.account.PeopleSource
+import com.orchel.core.account.ProviderAnswer
+import com.orchel.core.account.ProviderSignIn
 import com.orchel.core.account.SilentGuests
 import com.orchel.core.action.ActionNotice
 import com.orchel.core.action.ActionView
@@ -23,9 +25,18 @@ import com.orchel.core.diagnostics.AppEvent
 import com.orchel.core.development.DevelopmentOnly
 import com.orchel.core.development.DevelopmentPeople
 import com.orchel.core.diagnostics.DiagnosticsSink
+import com.orchel.core.files.AppFiles
+import com.orchel.core.files.FileNames
+import com.orchel.core.files.JpegLocation
+import com.orchel.core.files.PickedFile
+import com.orchel.core.files.PickedFiles
+import com.orchel.core.files.StoredFile
+import com.orchel.core.files.StoredFiles
+import com.orchel.core.files.picksInUse
 import com.orchel.core.icons.ReleaseIcons
 import com.orchel.core.pack.ResolvedPack
 import com.orchel.core.platform.PlatformFile
+import com.orchel.core.plugin.PluginName
 import com.orchel.core.shell.AccountView
 import com.orchel.core.shell.FlowController
 import com.orchel.core.shell.InvocationWait
@@ -34,6 +45,7 @@ import com.orchel.core.shell.RootScroll
 import com.orchel.core.shell.RouteStatus
 import com.orchel.core.shell.SavedStateStore
 import com.orchel.core.shell.Selection
+import com.orchel.core.shell.SendingWords
 import com.orchel.core.shell.ShellStatus
 import com.orchel.core.shell.ShellUiState
 import com.orchel.core.shell.StackEntry
@@ -48,6 +60,7 @@ import com.orchel.core.transport.HttpAppTransport
 import com.orchel.core.transport.HttpOutcome
 import com.orchel.core.transport.EgressLedger
 import com.orchel.core.transport.RecordedExchange
+import kotlin.concurrent.AtomicInt
 import kotlin.coroutines.resume
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
@@ -128,11 +141,20 @@ interface ShellSink {
 
 /**
  * The HTTP stack, as Swift implements it over `URLSession`: never follows a redirect, reads at most
- * [readLimit] bytes of a body, and calls [done] exactly once, on any thread. The returned handle
+ * [readLimit] bytes of a body, and answers [done] exactly once, on any thread. The returned handle
  * cancels the call; the core cancels it when it no longer wants the answer.
+ *
+ * Files (app-files): with [idleMs] above 0 a call with nothing sent or received for that long fails as
+ * `DEADLINE` (`URLRequest.timeoutInterval`). With [saveTo], a path, a 200's body is written there as it
+ * arrives, created or replaced, never whole in memory, to no more than [saveLimit] bytes and one, and
+ * [ShellHttpDone.answered] is given an empty body; any other status is answered in memory. A failed or
+ * cancelled call leaves no file at [saveTo].
  */
 interface ShellHttp {
-    fun send(method: String, url: String, headers: Map<String, String>, body: NSData?, deadlineMs: Long, readLimit: Int, done: ShellHttpDone): ShellCancellable
+    fun send(
+        method: String, url: String, headers: Map<String, String>, body: NSData?, deadlineMs: Long, readLimit: Int,
+        idleMs: Long, saveTo: String?, saveLimit: Long, done: ShellHttpDone,
+    ): ShellCancellable
 }
 
 /** The answer of one [ShellHttp] call. */
@@ -142,6 +164,9 @@ interface ShellHttpDone {
 
     /** Nothing answered: `NETWORK`, `DEADLINE` or `EGRESS_BLOCKED`. */
     fun failed(code: String)
+
+    /** [bytes] of the request's body have gone so far; optional, any number of times before the answer. */
+    fun sent(bytes: Long)
 }
 
 interface ShellCancellable {
@@ -158,10 +183,11 @@ interface ShellSavedState {
 
 /**
  * One device capability Swift installed (device-capabilities), as the core's
- * [com.orchel.core.plugin.DevicePlugin] in JSON text: [name] is the plugin's wire name (`biometrics`,
- * `bluetooth`, `camera`, `location`, `notifications`, `photos`, `share`). [run] is given the request as
+ * [com.orchel.core.plugin.DevicePlugin] in JSON text: [name] is the plugin's wire name, a [PluginName]
+ * (`files`, `photos`, `share` and so on). [run] is given the request as
  * `{"event":"device.location","context":{...}}` (or `"confirmation.authenticate"` with
- * `{"reason":...}`) and calls [done] once, on any thread, with `{"status":"ok","values":{...}}`: status
+ * `{"reason":...}`; a `device.open` has beside its context the file to show,
+ * `"file":{"path":...,"name":...,"contentType":...}`, the phone's private copy, to be read at once) and calls [done] once, on any thread, with `{"status":"ok","values":{...}}`: status
  * `ok`, `denied`, `cancelled`, `unavailable` or `failed`, values scalars by child name. Anything else is
  * read as `failed`.
  */
@@ -169,6 +195,76 @@ interface ShellPlugin {
     val name: String
     fun run(requestJson: String, done: (String) -> Unit)
 }
+
+/**
+ * The files the person picked, as Swift keeps them (app-files; the core's
+ * [com.orchel.core.plugin.DeviceFiles]): each call may come on any thread but the main one, except
+ * [clear], which comes on the main thread at sign-out.
+ */
+interface ShellPickedFiles {
+    /** Where the file [id] is, or null when it is not kept any more. */
+    fun path(id: String): String?
+
+    /** The name a document was picked by; null for a photo. */
+    fun name(id: String): String?
+
+    /** Removes every file: whoever picked them is gone. */
+    fun clear()
+}
+
+private class SwiftPickedFiles(private val swift: ShellPickedFiles?) : PickedFiles {
+    override fun find(id: String): PickedFile? = swift?.path(id)?.let { PickedFile(PlatformFile(it), PickedFiles.nameOf(it, swift.name(id))) }
+    override fun signedOut() = swift?.clear() ?: Unit
+}
+
+/**
+ * What Swift asks about files without a shell (app-files). [directory] is the one [ShellBridge] was
+ * given, null for the SDK's own.
+ */
+object ShellFiles {
+    /** The ids an unfinished upload still reads: Swift's store of picked files never removes one of them to make room. Reads a file. */
+    fun inUse(directory: String?): Set<String> = AppFiles.uploadStore(folder(directory)).picksInUse()
+
+    /**
+     * Takes the place a photo was taken out of the JPEG at [path], in the file itself and without making
+     * the picture again; a file that is no JPEG is left as it is. False when it could not be read through
+     * or written: it is then not to be kept. Reads and writes a file.
+     */
+    fun removeLocation(path: String): Boolean = JpegLocation.remove(PlatformFile(path))
+
+    /** [name] as it may be shown and sent: no folder, no control character, at most 200 characters; null when nothing is left. */
+    fun cleanName(name: String): String? = FileNames.clean(name)
+
+    /** The type of a file named [name], by its extension, or null for one no file field takes. */
+    fun typeOf(name: String): String? = FileNames.typeOf(name)
+
+    /**
+     * The file an `orchel-stored-file://` [value] names, the same whichever load gave the value: a picture
+     * drawn from it is known by this, so a new load of the same record draws nothing again. Null for
+     * anything else.
+     */
+    fun storedId(value: String): String? = StoredFiles.idOf(value)
+
+    internal fun folder(directory: String?): PlatformFile = directory?.let(::PlatformFile) ?: OrchelStorage.directory("orchel-app-files")
+}
+
+/**
+ * What a record's file came to. [status] is `READY`, with where the phone's private copy is ([path], to
+ * be read now and asked for again another time), its [name], [contentType] and [bytes]; `GONE`, nothing by
+ * that value for this person; `UNAVAILABLE`, not now, for a transport's [code], and another ask may have
+ * it; or `NOT_A_FILE`.
+ */
+class ShellStoredFile(val status: String, val path: String?, val name: String?, val contentType: String?, val bytes: Long, val code: String?)
+
+/** How far the files of a pressed action have got, in bytes over all of them; [total] is 0 until they were found. [id] is its [InvocationWait.id]. */
+class ShellSending(val id: Long, val action: String, val sent: Long, val total: Long)
+
+/**
+ * What the shell draws while files are sent, over every press on its way: [fraction] from 0 to 1, and
+ * [amount], "3.2 of 12 MB" in the phone's number format, empty until the files were found.
+ * [sentAmount] ("3.2") and [totalAmount] ("12 MB") are its two halves, for a host with words of its own.
+ */
+class ShellSendingBar(val fraction: Double, val amount: String, val sentAmount: String, val totalAmount: String)
 
 /**
  * What the device keeps of a signed-in account, as Swift keeps it in the Keychain
@@ -201,10 +297,52 @@ sealed class ShellPeople
  * `http` at a loopback name, and the Keychain item that keeps the device's token. With [silentGuests]
  * the first screen that has data makes one guest, and a restart finds the same one, unless the app's
  * release has a sign-in screen (its flow's `signedOut`), which then opens instead: so a host may give
- * it for any app with accounts. Provider sign-in (Google, Sign in with Apple) is not offered on iOS yet: asking for it
- * answers `PROVIDER_UNAVAILABLE`.
+ * it for any app with accounts. [apple] is Apple's sheet, null for an app that does not offer it: asking for
+ * it then answers `PROVIDER_UNAVAILABLE`, as Google always does on iOS.
  */
-class ShellAccounts(val origin: String, val local: Boolean, val keeping: ShellAccountKeeping, val silentGuests: Boolean) : ShellPeople()
+class ShellAccounts(
+    val origin: String,
+    val local: Boolean,
+    val keeping: ShellAccountKeeping,
+    val silentGuests: Boolean,
+    val apple: ShellProviderSignIn?,
+) : ShellPeople()
+
+/** A provider's sheet, as Swift shows it: called on the main thread with the sign-in service's [signIn] nonce, and answers `done` once, on any thread. */
+interface ShellProviderSignIn {
+    fun signIn(nonce: String, done: ShellProviderDone)
+}
+
+/** How a provider's sheet ended. What [token] is given is a credential: it is never kept, logged or shown. */
+interface ShellProviderDone {
+    /** The person signed in: the provider's token and its one-use authorization code. */
+    fun token(idToken: String, authorizationCode: String)
+
+    /** The person closed the sheet. */
+    fun cancelled()
+
+    /** The sheet could not be shown, or it failed. */
+    fun unavailable()
+}
+
+/** Swift's sheet as the core's [ProviderSignIn]. A second answer, or one after the shell went, changes nothing. */
+private class SwiftProviderSignIn(private val swift: ShellProviderSignIn) : ProviderSignIn {
+    override suspend fun signIn(nonce: String): ProviderAnswer = suspendCancellableCoroutine { waiting ->
+        swift.signIn(
+            nonce,
+            object : ShellProviderDone {
+                private val answered = AtomicInt(0)
+                private fun answer(answer: ProviderAnswer) {
+                    if (answered.compareAndSet(0, 1) && waiting.isActive) waiting.resume(answer)
+                }
+
+                override fun token(idToken: String, authorizationCode: String) = answer(ProviderAnswer.Token(idToken, authorizationCode))
+                override fun cancelled() = answer(ProviderAnswer.Cancelled)
+                override fun unavailable() = answer(ProviderAnswer.Unavailable)
+            },
+        )
+    }
+}
 
 /**
  * **Development only; never in an app that ships.** A named test person of a runtime started for
@@ -322,7 +460,8 @@ class ShellSheetLine(val label: String, val value: String)
  * What the actions show, flattened. [approval] is null, `PREPARING`, `SHEET`, `CONFIRMING`, or after a
  * confirm nothing answered `UNKNOWN_OUTCOME` (`CHECKING` while Check again asks); the sheet's
  * [title], [confirmText] and line labels come from the signed declaration, its values from the trust zone.
- * [noticeKind] is an [ActionNotice.Kind] name; [noticeSeq] names it to [ShellBridge.acknowledge].
+ * [noticeKind] is an [ActionNotice.Kind] name (`NOT_SENT` and `NOT_SENT_CONNECTION` with no
+ * [noticeCopy] say [SendingWords]' lines of the same names); [noticeSeq] names it to [ShellBridge.acknowledge].
  */
 class ShellActionsView(
     val idle: Boolean,
@@ -361,7 +500,7 @@ class ShellAccountView(
  * [http], drawing into Swift's [sink]. Construct it, watch what the screen draws, then [start]; tell it
  * when the app comes to the front and leaves it ([onForeground], [onBackground]). An app that signs
  * people in gives [ShellPeople]: with [ShellAccounts] the core's account flow runs as on Android (sign-in
- * by emailed code or as a guest, renewal, sign-out, deletion), its token kept in Swift's Keychain item.
+ * by emailed code, with Apple or as a guest, renewal, sign-out, deletion), its token kept in Swift's Keychain item.
  */
 class ShellBridge internal constructor(
     /** The app's backend, `scheme://host[:port]`; null for an app without one, whose screens with data say so. */
@@ -396,15 +535,23 @@ class ShellBridge internal constructor(
     /** Where the app's people come from; null for an app that signs nobody in. */
     people: ShellPeople?,
     /**
-     * A hosted project's signing pins, the text of its `signing/keys.json` ([BundleTrust.fromPins], checked
+     * The project's signing pins, the text of its `signing/keys.json` ([BundleTrust.fromPins], checked
      * first with [ShellTrust.check]): channels and releases then verify under those keys only. Null trusts
-     * the development key.
+     * the development key, which anyone can sign with: the Swift shell passes null in a debug build
+     * only, and refuses to start a release build that has no pins or whose pins list that key.
      */
     signingPins: String?,
     /** The shell's clock and timer; null for the device's own. */
     clock: ShellClock?,
     /** The device capabilities Swift installed (device-capabilities); one per name, a second of a name is ignored. */
     plugins: List<ShellPlugin>,
+    /** The files the person picked, which an action's file argument sends (app-files); null for an app that installed no plugin that picks one. */
+    pickedFiles: ShellPickedFiles?,
+    /**
+     * Where uploads under way and the backend's files are kept: null for the SDK's own folder,
+     * `Application Support/orchel-app-files/`, excluded from backup; a test gives its own. A host passes null.
+     */
+    filesDirectory: String?,
     /** Where the shell runs: the main thread, dispatching at once when already on it, as Android's `viewModelScope`. A test gives its own. */
     main: CoroutineDispatcher,
     /** Where the bundle is read and verified, off the main thread. A test gives its own. */
@@ -428,9 +575,11 @@ class ShellBridge internal constructor(
         signingPins: String?,
         clock: ShellClock?,
         plugins: List<ShellPlugin>,
+        pickedFiles: ShellPickedFiles?,
+        filesDirectory: String?,
     ) : this(
         backend, registry, environment, profile, http, sink, saved, bundleDirectory, baselineDirectory, fallbackPack, locale, diagnostics,
-        onThemeChanged, people, signingPins, clock, plugins, Dispatchers.Main.immediate, Dispatchers.Default,
+        onThemeChanged, people, signingPins, clock, plugins, pickedFiles, filesDirectory, Dispatchers.Main.immediate, Dispatchers.Default,
     )
 
     /** [dispose] cancels it. */
@@ -468,6 +617,7 @@ class ShellBridge internal constructor(
     private val bundles = BundleManager(
         transport, BundleStore(bundleDirectory?.let(::PlatformFile) ?: OrchelStorage.bundles()), events,
         dispatcher = bundleWork,
+        // No pins is a debug build's alone: Swift's `FlowShell` refuses a release build before it gets here.
         trust = signingPins?.let(BundleTrust::fromPins) ?: BundleTrust.development(),
         baseline = BundleBaseline.folder(PlatformFile(baselineDirectory ?: OrchelStorage.baseline())),
         profile = profile,
@@ -499,8 +649,10 @@ class ShellBridge internal constructor(
         fallbackPack = fallbackPack,
         onThemeChanged = { pack -> onThemeChanged(pack.id, PackText.of(pack)) },
         people = source,
+        apple = (people as? ShellAccounts)?.apple?.let(::SwiftProviderSignIn),
         plugins = SwiftPlugins.of(plugins),
         rootScroll = scroll,
+        files = AppFiles(transport, SwiftPickedFiles(pickedFiles), ShellFiles.folder(filesDirectory), scope),
     )
 
     /**
@@ -533,6 +685,22 @@ class ShellBridge internal constructor(
 
     fun watchActions(callback: (ShellActionsView) -> Unit): ShellSubscription = watch(controller.actionView) { callback(it.flat()) }
 
+    /** The pressed actions whose files are on their way, oldest first; the wait each was raised with says its button is busy. */
+    fun watchSending(callback: (List<ShellSending>) -> Unit): ShellSubscription =
+        watch(controller.sending) { all -> callback(all.map { ShellSending(it.id, it.action, it.sent, it.total) }) }
+
+    /**
+     * What to draw while files are sent, null for nothing: the core decides when it appears (after a
+     * second) and goes (after half a second at least). The words beside it are [SendingWords].
+     */
+    fun watchSendingBar(callback: (ShellSendingBar?) -> Unit): ShellSubscription = watch(controller.sendingBar) { bar ->
+        callback(bar?.let {
+            val sent = if (it.total > 0) it.sentAmount else ""
+            val total = if (it.total > 0) it.totalAmount else ""
+            ShellSendingBar(it.fraction.toDouble(), if (it.total > 0) SendingWords.amount(sent, total) else "", sent, total)
+        })
+    }
+
     fun watchAccount(callback: (ShellAccountView) -> Unit): ShellSubscription = watch(controller.account) { callback(it.flat()) }
 
     /**
@@ -554,6 +722,12 @@ class ShellBridge internal constructor(
             override fun close() = stop()
         }
     }
+
+    /**
+     * Whether a screen now drawn holds something private ([FlowController.screenIsPrivate]): Swift covers
+     * the window with it out of the app switcher's picture. Main thread.
+     */
+    fun screenIsPrivate(): Boolean = controller.screenIsPrivate()
 
     // -- commands --------------------------------------------------------------------------------
 
@@ -585,6 +759,32 @@ class ShellBridge internal constructor(
     /** A declared action from [surfaceId]; [position] is the item's, or -1 for the surface's load. The wait ties it to the control that raised it. */
     fun raiseAction(surfaceId: String, name: String, position: Int): InvocationWait? =
         controller.raiseAction(surfaceId, name, position.takeIf { it >= 0 })
+
+    /** The person gave up on the files of the invocation [id] ([ShellSending.id]): the action does not run. */
+    fun cancelSending(id: Long) = controller.cancelSending(id)
+
+    /** The sending bar's Cancel: gives up on the press made last of those on their way. */
+    fun cancelNewestSending() = controller.cancelNewestSending()
+
+    /**
+     * The file a record's [value] names, for a picture to draw: from the phone's copy, or the backend.
+     * [done] is called once on the main thread, and not at all once the ask was cancelled, which a picture
+     * that left the screen does.
+     */
+    fun openStored(value: String, done: (ShellStoredFile) -> Unit): ShellCancellable {
+        val job = scope.launch {
+            val found = when (val stored = controller.openStored(value)) {
+                is StoredFile.Ready -> ShellStoredFile("READY", stored.file.path, stored.name, stored.contentType, stored.bytes, null)
+                is StoredFile.Unavailable -> ShellStoredFile("UNAVAILABLE", null, null, null, 0, stored.code.name)
+                StoredFile.Gone -> ShellStoredFile("GONE", null, null, null, 0, null)
+                StoredFile.NotAFile -> ShellStoredFile("NOT_A_FILE", null, null, null, 0, null)
+            }
+            done(found)
+        }
+        return object : ShellCancellable {
+            override fun cancel() = job.cancel()
+        }
+    }
 
     /** A local action or a typed value from [surfaceId], as the JSON text of its call; false when the text is not a call. */
     fun localAction(surfaceId: String, call: String): Boolean {
@@ -724,8 +924,15 @@ private class Exchange(private val swift: ShellHttp) : HttpExchange {
                 val known = FailureCode.entries.firstOrNull { it.name == code }?.takeIf { it in TRANSPORT_FAILURES } ?: FailureCode.NETWORK
                 if (continuation.isActive) continuation.resume(HttpOutcome.Failed(known))
             }
+
+            override fun sent(bytes: Long) {
+                call.onSent?.invoke(bytes)
+            }
         }
-        val handle = swift.send(call.method, call.url, call.headers, call.body?.data(), call.deadlineMs, call.readLimit, done)
+        val handle = swift.send(
+            call.method, call.url, call.headers, call.body?.data(), call.deadlineMs, call.readLimit,
+            call.idleMs ?: 0, call.save?.file?.path, call.save?.most ?: 0, done,
+        )
         continuation.invokeOnCancellation { handle.cancel() }
     }
 

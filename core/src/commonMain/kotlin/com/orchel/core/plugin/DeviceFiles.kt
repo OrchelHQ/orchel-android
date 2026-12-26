@@ -1,19 +1,30 @@
 package com.orchel.core.plugin
 
 /**
- * The app's own store of the photos a `device.photo` took (device-capabilities): `orchel-files/` in the
- * app's private files directory, `<uuid>.jpg` each, at most [MAX_FILES], the oldest removed first. A
- * scope holds only the handle `orchel-file://<id>` ([handle]); the Image component asks this store for
- * the file, and nothing ever fetches, sends or logs it.
+ * The app's own store of the photos a `device.photo` took and the documents a `device.file` picked
+ * (device-capabilities, app-files): `orchel-files/` in the app's private storage, in no backup, `<uuid>` and an
+ * extension each, at most [MAX_FILES], the oldest removed first but never one an upload still reads. A
+ * scope holds only the handle `orchel-file://<id>` ([handle]). An Image asks this store for a photo, and
+ * an action's file argument sends the file to the app's own backend; nothing fetches it or logs it.
  */
 interface DeviceFiles {
     /** Keeps [jpeg] (already a JPEG whose longest side is at most [MAX_SIDE]) and answers its id. */
     fun put(jpeg: ByteArray): String
 
+    /**
+     * Keeps a document under the [name] the phone gives it, with [extension] (lower-case letters and
+     * digits), and answers its id. [write] puts it at the path it is given, in as many pieces as it likes:
+     * nothing of the file is held in memory. When [write] throws, nothing is kept and it is thrown on.
+     */
+    fun put(name: String, extension: String, write: (path: String) -> Unit): String
+
     /** The local path of the file [id] names, or null when this store holds none. */
     fun pathOf(id: String): String?
 
-    /** Removes every file: a fresh start, or a preview started fresh. */
+    /** The name the document [id] was picked by; null for a photo, and for a file this store does not hold. */
+    fun nameOf(id: String): String?
+
+    /** Removes every file: a fresh start, a preview started fresh, or the person signed out. */
     fun clear()
 
     companion object {

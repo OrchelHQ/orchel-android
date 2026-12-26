@@ -12,7 +12,10 @@ pluginManagement {
             }
         }
         mavenCentral()
-        gradlePluginPortal()
+        // Only `kotlin-dsl` (Gradle's own) is taken from the plugin portal; every other plugin is elsewhere.
+        gradlePluginPortal {
+            content { includeGroupByRegex("org\\.gradle\\.kotlin.*") }
+        }
     }
 }
 

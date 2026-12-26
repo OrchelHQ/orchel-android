@@ -66,6 +66,10 @@ object ScreenRules {
         }
     }
 
+    /** Every route a flag can stop (its rule's `offWhen` names one): what a phone that cannot hear its channel cannot judge. */
+    fun stoppable(rules: Map<String, SurfaceRules>): Set<String> =
+        rules.values.mapNotNull { it.availability }.filter { it.offWhen?.flag != null }.flatMap { it.routes }.toSet()
+
     /**
      * The surface whose [rules] contradict the [flow] they were signed with, or null when they agree
      * (`selection.rules_problem`): a surface no route or empty pane composes, a default that is not the

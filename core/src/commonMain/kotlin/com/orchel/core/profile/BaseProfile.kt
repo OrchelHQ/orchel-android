@@ -3,7 +3,10 @@ package com.orchel.core.profile
 import com.orchel.core.media.MediaSource
 import com.orchel.core.pack.PackRecipe
 import com.orchel.core.pack.ResolvedPack
+import com.orchel.core.expr.OwnFunctionHandler
+import com.orchel.core.expr.OwnFunctions
 import com.orchel.core.plugin.DeviceEvents
+import com.orchel.core.plugin.OwnActions
 import com.orchel.core.plugin.PluginName
 import com.orchel.core.protocol.BundleRef
 import com.orchel.core.protocol.ClientAdvertisement
@@ -39,10 +42,16 @@ interface CatalogRules {
 
     /** The origins this app's links open, compiled in and never in a bundle; null keeps the base's. */
     val linkOrigins: List<String>? get() = null
+
+    /** This app's own device actions (native-reach): each event, `app.<name>`, to its `deviceEvents` entry of the project's manifest, as JSON text ([OwnActions]). */
+    val actions: Map<String, String> get() = emptyMap()
+
+    /** This app's own functions (native-reach): each name to its `args` and `returns` as the project's manifest holds them, as JSON text ([OwnFunctions]). */
+    val functions: Map<String, String> get() = emptyMap()
 }
 
 /**
- * The pinned catalog profile `com.orchel/base@14`, the one base version this build supports and
+ * The pinned catalog profile `com.orchel/base@16`, the one base version this build supports and
  * advertises, on the A2UI 1.0 wire (a2ui-1-0; [PROTOCOL]); its theme preset keeps
  * `com.orchel/base@1` ([THEME]). Values mirror
  * orchel-platform/packages/contracts/base-profile/manifest.json; `BaseProfileTest`
@@ -52,10 +61,11 @@ interface CatalogRules {
 object BaseProfile {
     /** The A2UI wire token the device validates and advertises: exactly 1.0 (a2ui-1-0); any other, `v0.9` included, is unsupported. */
     const val PROTOCOL = "1.0"
-    const val CATALOG_ID = "com.orchel/base@14"
+    const val CATALOG_ID = "com.orchel/base@16"
     const val THEME = "com.orchel/base@1"
     const val ENVELOPE_FORMAT = CompositionEnvelope.FORMAT
-    const val SDK_VERSION = "0.1.0"
+    /** The released version, `orchel.version` in gradle.properties (core/build.gradle.kts writes [ORCHEL_VERSION] from it). */
+    const val SDK_VERSION = ORCHEL_VERSION
     /** The manifest profile hot bundles are published for. */
     const val BUNDLE_PROFILE = "base-v1"
 
@@ -63,9 +73,15 @@ object BaseProfile {
      * The rules this process runs under, fixed by the first read, so nothing derived from them can go
      * stale: [install] after that throws. A binary has one catalog.
      */
-    private class ActiveRules(own: CatalogRules?, ownDigests: Map<String, String>) {
+    private class ActiveRules(own: CatalogRules?, ownDigests: Map<String, String>, ownHandlers: Map<String, OwnFunctionHandler>) {
         val catalogId: String = own?.catalogId ?: CATALOG_ID
-        /** Every component compiled in, base and own, to its contract digest (native-components, D5). */
+        /** The base's device events and the app's own actions (native-reach). */
+        val deviceEvents: Map<String, DeviceEvents.Event> = DeviceEvents.base + own?.actions.orEmpty().mapValues { (name, entry) -> OwnActions.parse(name, entry) }
+        /** The app's own functions, each with the handler that answers it. */
+        val ownFunctions: Map<String, OwnFunctions.Installed> = ownHandlers.mapValues { (name, handler) -> OwnFunctions.Installed(OwnFunctions.parse(name, own!!.functions.getValue(name)), handler) }
+        // An own function's whole number is a number to the engines, as the base's `count` is.
+        val functionReturnTypes: Map<String, String> = BaseCatalogRules.functionReturnTypes + ownFunctions.mapValues { it.value.shape.returns.let { type -> if (type == "integer") "number" else type } }
+        /** Everything compiled in, base and own, to its contract digest (native-components, D5): components, and the app's own actions and functions (native-reach). */
         val componentDigests: Map<String, String> = BaseComponentDigests.components + ownDigests
         val components: Map<String, ComponentRule> = BaseCatalogRules.components + own?.components.orEmpty()
         val recipeContracts: Map<String, RecipeContract> = BaseCatalogRules.recipeContracts + own?.recipeContracts.orEmpty()
@@ -112,39 +128,46 @@ object BaseProfile {
 
     private var installed: CatalogRules? = null
     private var installedDigests: Map<String, String> = emptyMap()
+    private var installedFunctions: Map<String, OwnFunctionHandler> = emptyMap()
 
     @Volatile
     private var resolved: ActiveRules? = null
     private val lock = CoreLock()
 
     private val rules: ActiveRules
-        get() = resolved ?: lock.withLock { resolved ?: ActiveRules(installed, installedDigests).also { resolved = it } }
+        get() = resolved ?: lock.withLock { resolved ?: ActiveRules(installed, installedDigests, installedFunctions).also { resolved = it } }
 
     /**
-     * Adds a binary's own components to the catalog, once, before anything reads it, with each one's
-     * contract digest ([componentDigests], generated with them as `AppCatalog.componentDigests`), which
-     * the build advertises beside the base's (native-components, D5). Installing the same rules again
-     * does nothing; other rules, a read before the install, a name of the base's, or digests that are
-     * not exactly the own components' throw.
+     * Adds a binary's own components, device actions and functions to the catalog, once, before anything
+     * reads it, with each one's contract digest ([digests], generated with them as
+     * `AppCatalog.componentDigests`: a component by its name, an action as `app.<name>`, a function by
+     * its name), which the build advertises beside the base's (native-components, D5; native-reach), and
+     * the handler that answers each function. Installing the same rules again does nothing; other rules,
+     * a read before the install, a name of the base's, a rule that does not parse, or digests or
+     * handlers that are not exactly the own ones' throw.
      */
-    fun install(own: CatalogRules, componentDigests: Map<String, String>) = lock.withLock {
+    fun install(own: CatalogRules, digests: Map<String, String>, functions: Map<String, OwnFunctionHandler> = emptyMap()) = lock.withLock {
         if (installed === own) return@withLock
-        require(componentDigests.keys == own.components.keys) {
-            "the component digests ${componentDigests.keys.sorted()} don't match the components ${own.components.keys.sorted()}"
-        }
-        require(componentDigests.values.all { DIGEST.matches(it) }) { "a component digest is not sha256: and 32 hex characters" }
+        val names = own.components.keys + own.actions.keys + own.functions.keys
+        require(digests.keys == names) { "the contract digests ${digests.keys.sorted()} don't match the catalog's own ${names.sorted()}" }
+        require(digests.values.all { DIGEST.matches(it) }) { "a contract digest is not sha256: and 32 hex characters" }
+        require(functions.keys == own.functions.keys) { "the function handlers ${functions.keys.sorted()} don't match the functions ${own.functions.keys.sorted()}" }
         check(installed == null) { "this binary already has the catalog ${installed?.catalogId}" }
         check(resolved == null) { "the catalog was read before it was installed: install ${own.catalogId} first, when the app starts" }
         val clashes = own.components.keys intersect BaseCatalogRules.components.keys
         require(clashes.isEmpty()) { "$clashes are base components" }
+        own.actions.forEach { (name, entry) -> OwnActions.parse(name, entry) }
+        own.functions.forEach { (name, declared) -> OwnFunctions.parse(name, declared) }
         installed = own
-        installedDigests = componentDigests.toMap()
+        installedDigests = digests.toMap()
+        installedFunctions = functions.toMap()
     }
 
     /** Tests only: back to no install and nothing read, for a platform without reflection (Kotlin/Native). */
     internal fun forgetForTests() = lock.withLock {
         installed = null
         installedDigests = emptyMap()
+        installedFunctions = emptyMap()
         resolved = null
     }
 
@@ -152,11 +175,17 @@ object BaseProfile {
     val catalogId: String get() = rules.catalogId
 
     /**
-     * Every component this binary holds, base and own, to its contract digest (native-components, D5):
-     * [BaseComponentDigests] and the installed catalog's, generated at build time and never computed
+     * Every component this binary holds, base and own, and every own action (`app.<name>`) and own
+     * function (native-reach), to its contract digest (native-components, D5): [BaseComponentDigests] and the installed catalog's, generated at build time and never computed
      * here. What [advertisement] sends as `components` and what a release's screens are judged by.
      */
     val componentDigests: Map<String, String> get() = rules.componentDigests
+
+    /** The device events this build runs, by name ([DeviceEvents.table]). */
+    internal val deviceEvents: Map<String, DeviceEvents.Event> get() = rules.deviceEvents
+
+    /** The app's own functions with their handlers, by name (native-reach). */
+    internal val ownFunctions: Map<String, OwnFunctions.Installed> get() = rules.ownFunctions
 
     /** A contract digest's shape: `sha256:` and 32 lowercase hex characters. */
     private val DIGEST = Regex("^sha256:[0-9a-f]{32}$")
@@ -214,8 +243,8 @@ object BaseProfile {
         return effects.keys.filter { it !in DeviceEvents.names || it in runnable }
     }
 
-    /** The installed plugins' names, sorted; absent for none, so a build without plugins keeps its bytes. Never which permissions were granted. */
-    fun advertisedPlugins(installed: Set<PluginName>): List<String>? = installed.map { it.wire }.sorted().takeIf { it.isNotEmpty() }
+    /** The installed plugins' names, sorted; absent for none, so a build without plugins keeps its bytes. Never which permissions were granted, and never an own action, which is advertised by its digest (native-reach). */
+    fun advertisedPlugins(installed: Set<PluginName>): List<String>? = installed.filterNot { it.own }.map { it.wire }.sorted().takeIf { it.isNotEmpty() }
 
     /** `panes` (canonical-layouts): this build draws a flow's list-detail and supporting panes. */
     const val FEATURE_PANES = "panes"
@@ -273,6 +302,17 @@ object BaseProfile {
         DeviceEvents.NOTIFY to Effect.REVERSIBLE,
         DeviceEvents.NOTIFY_CANCEL to Effect.REVERSIBLE,
         DeviceEvents.SHARE to Effect.REVERSIBLE,
+        // base-reach: two read the device; the others open a sheet or an app the person acts in, or buzz.
+        DeviceEvents.CALL to Effect.REVERSIBLE,
+        DeviceEvents.COMPOSE to Effect.REVERSIBLE,
+        DeviceEvents.DIRECTIONS to Effect.REVERSIBLE,
+        DeviceEvents.SCAN to Effect.READ,
+        DeviceEvents.HAPTIC to Effect.REVERSIBLE,
+        DeviceEvents.AUTHENTICATE to Effect.READ,
+        DeviceEvents.REVIEW to Effect.REVERSIBLE,
+        // app-files: a document read from the phone, and a record's file shown in its own viewer.
+        DeviceEvents.FILE to Effect.READ,
+        DeviceEvents.OPEN to Effect.REVERSIBLE,
     )
 
     /** The effect classes this build honours; an event outside them is `MESSAGE_SCHEMA`. */
@@ -315,7 +355,7 @@ object BaseProfile {
      * Each function the base catalog declares (its expression functions and local actions), with its
      * `returnType` (a2ui-1-0): a 1.0 call carries no type, so its type is always the catalog's.
      */
-    val functionReturnTypes: Map<String, String> get() = BaseCatalogRules.functionReturnTypes
+    val functionReturnTypes: Map<String, String> get() = rules.functionReturnTypes
 
     /**
      * Whether [name] is in the form the catalog's `$defs.IconName` takes (base@13, project-icons): an

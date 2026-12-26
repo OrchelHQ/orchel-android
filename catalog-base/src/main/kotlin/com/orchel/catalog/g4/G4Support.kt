@@ -91,6 +91,9 @@ internal object G4Strings {
 
     fun page(index: Int, count: Int) = "Page ${index + 1} of $count"
 
+    /** A player's button: what a press does and to which media ("Play, Studio tour"), so two players on one screen are told apart. */
+    fun media(action: String, description: String?) = if (description.isNullOrBlank()) action else "$action, $description"
+
     fun zoom(scale: Float) = "Zoom ${(scale * 100).roundToInt()}%"
 
     fun status(status: Playback.Status) = when (status) {
@@ -164,8 +167,8 @@ internal class Playback(val player: Player?, atRest: Boolean = false) {
     val shown: Status get() = if (status == Status.FAILED) Status.FAILED else face
 
     /**
-     * The button's name: what a press does ([toggle]), from where playback stands, never from the moment
-     * drawn ([face]). A moment drawn playing before anything has loaded, or a player that cannot play,
+     * What a press of the button does ([toggle]), which names it with the media ([G4Strings.media]),
+     * from where playback stands, never from the moment drawn ([face]). A moment drawn playing before anything has loaded, or a player that cannot play,
      * is not said to pause: a press there plays (or does nothing), so it is "Play".
      */
     val action: String get() = when (status) {

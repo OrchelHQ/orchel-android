@@ -283,7 +283,7 @@ private class RegionPolicy(private val node: RegionNode, private val own: ExactS
                 }
                 c to p
             } else {
-                c to m.measure(Constraints.fixed(w, c.px[3].coerceAtMost(MOST_PX)))
+                c to m.measure(exactly(w, c.px[3]))
             }
         }
         val w = if (root) constraints.constrainW(node.px[2]) else constraints.maxWidth.takeIf { it != Constraints.Infinity } ?: node.px[2]
@@ -854,3 +854,9 @@ internal fun dpOf(px: Int, density: Float, whole: Boolean = false): Float {
 
 /** The largest edge a region gives a part, in px (Compose represents up to 2^18 with a small other side). */
 private const val MOST_PX = (1 shl 18) - 1
+
+/**
+ * Exactly [width] by [height] pixels, as near as one `Constraints` holds: two very long sides do not fit
+ * in one together, and asking for them throws, so the height gives way.
+ */
+internal fun exactly(width: Int, height: Int): Constraints = Constraints.fitPrioritizingWidth(width, width, height, height)

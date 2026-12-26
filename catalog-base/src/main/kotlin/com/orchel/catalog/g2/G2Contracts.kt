@@ -1,5 +1,7 @@
 package com.orchel.catalog.g2
 
+import com.orchel.catalog.drawn
+import com.orchel.catalog.whole
 import com.orchel.catalog.style.LookButtonGroup
 import com.orchel.catalog.style.LookButton
 import com.orchel.catalog.style.LookCheckBox
@@ -985,6 +987,9 @@ abstract class ChoicePickerComponent : A2uiComponent {
 
 // -- Slider -----------------------------------------------------------------------------------------
 
+/** The most divisions a slider draws and snaps to, the catalog's own bound (`steps`, 1 to 100). */
+private const val MOST_DIVISIONS = 100
+
 /**
  * A Slider as a pack draws it: its [label], the range [min]..[max], [value] and, for a range,
  * [valueEnd] (null for a single slider), [steps] intermediate stops (Compose's sense: 0 is
@@ -1028,15 +1033,15 @@ abstract class SliderComponent : A2uiComponent {
 
     @Composable
     final override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
-        val min = properties.get(MIN)?.toFloat() ?: 0f
-        val max = (properties.get(MAX)?.toFloat() ?: return).let { if (it > min) it else min + 1f }
+        val min = properties.get(MIN)?.drawn() ?: 0f
+        val max = (properties.get(MAX)?.drawn() ?: return).let { if (it > min) it else min + 1f }
         val start = numberInput(properties, "value")
         val end = if (properties.contains(VALUE_END)) numberInput(properties, "valueEnd") else null
-        val divisions = properties.get(STEPS)?.toInt() ?: 0
+        val divisions = (properties.get(STEPS)?.whole() ?: 0).coerceIn(0, MOST_DIVISIONS)
         // census-batch-4 `enabled`: anything but true disables; a disabled slider writes nothing.
         val enabled = takesInput(properties, ENABLED)
-        val endValue = end?.let { (it.value?.toFloat() ?: max).coerceIn(min, max) }
-        val value = (start.value?.toFloat() ?: min).coerceIn(min, endValue ?: max)
+        val endValue = end?.let { (it.value?.drawn() ?: max).coerceIn(min, max) }
+        val value = (start.value?.drawn() ?: min).coerceIn(min, endValue ?: max)
         lateinit var model: SliderModel
         model = SliderModel(
             label = properties.get(LABEL),

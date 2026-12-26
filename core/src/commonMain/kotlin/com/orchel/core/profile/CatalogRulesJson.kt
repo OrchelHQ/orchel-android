@@ -53,6 +53,8 @@ object CatalogRulesJson {
         override val defaultRecipes: Map<String, PackRecipe>,
         override val mediaOrigins: List<String>?,
         override val linkOrigins: List<String>?,
+        override val actions: Map<String, String>,
+        override val functions: Map<String, String>,
     ) : CatalogRules
 
     private fun read(doc: JsonObject): CatalogRules {
@@ -86,6 +88,9 @@ object CatalogRulesJson {
             defaultRecipes = recipes,
             mediaOrigins = doc.optStringList("mediaOrigins"),
             linkOrigins = doc.optStringList("linkOrigins"),
+            // native-reach: each entry as the manifest holds it, read by the one parser at install.
+            actions = doc.optObj("actions").mapValuesOrdered { name, value -> value.obj(name).toString() },
+            functions = doc.optObj("functions").mapValuesOrdered { name, value -> value.obj(name).toString() },
         )
     }
 

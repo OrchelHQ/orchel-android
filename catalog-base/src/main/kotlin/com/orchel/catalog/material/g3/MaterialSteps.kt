@@ -1,5 +1,6 @@
 package com.orchel.catalog.material.g3
 
+import com.orchel.catalog.whole
 import com.orchel.catalog.style.lookObject
 import com.orchel.catalog.icons.iconRole
 import androidx.a2ui.compose.runtime.A2uiComponentProperties
@@ -59,7 +60,7 @@ internal object MaterialSteps : A2uiComponent {
 
     @Composable
     override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
-        val model = StepsModel.of(properties, properties.bind(G3Properties.current)?.toInt(), LocalDensity.current.fontScale)
+        val model = StepsModel.of(properties, properties.bind(G3Properties.current)?.whole(), LocalDensity.current.fontScale)
         if (model.titles.isEmpty()) return
         // census-batch-6: a looked Steps draws its look under every drawer set.
         properties.lookObject()?.let { return com.orchel.catalog.style.LookSteps(model, it, modifier) }

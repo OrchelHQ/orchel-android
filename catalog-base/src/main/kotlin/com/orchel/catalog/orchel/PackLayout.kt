@@ -77,6 +77,10 @@ internal object PackRow : A2uiBasicCatalogV1.Row {
     override val properties: List<A2uiProperty<*>>
         get() = StyleProperties.optionalChildren(RowAlign.properties(StackSpacing.properties(super.properties))) + ToneProperty + StackPaddingProperty
 
+    /** AndroidX's own waits for the children, which a styled part need not have ([StyleProperties.childrenReady]). */
+    @Composable
+    override fun A2uiComponentScope.isReady(properties: A2uiComponentProperties): Boolean = with(StyleProperties) { childrenReady(properties) }
+
     @Composable
     override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
         // sdk-style: a styled Row is auto layout's box and nothing of the pack's (no spacing, padding, tone, wrap or stretch).
@@ -120,6 +124,10 @@ internal object PackRow : A2uiBasicCatalogV1.Row {
  */
 internal object PackColumn : A2uiBasicCatalogV1.Column {
     override val properties: List<A2uiProperty<*>> get() = StyleProperties.optionalChildren(StackSpacing.properties(super.properties)) + ToneProperty + StackPaddingProperty
+
+    /** AndroidX's own waits for the children, which a styled part need not have ([StyleProperties.childrenReady]). */
+    @Composable
+    override fun A2uiComponentScope.isReady(properties: A2uiComponentProperties): Boolean = with(StyleProperties) { childrenReady(properties) }
 
     @Composable
     override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {

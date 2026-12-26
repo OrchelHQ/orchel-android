@@ -10,7 +10,7 @@ package com.orchel.catalog
  */
 object RendererDefaults {
     const val VERSION: Int = 1
-    const val CATALOG: String = "com.orchel/base@14"
+    const val CATALOG: String = "com.orchel/base@16"
 
     object Row {
         /** Source: AndroidX `Row.Justify.Default` (PackLayout.kt:75). */

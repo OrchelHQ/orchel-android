@@ -43,6 +43,7 @@ import com.orchel.catalog.g2.counterText
 import com.orchel.catalog.g2.keyboard
 import com.orchel.catalog.g2.lineLimits
 import com.orchel.catalog.g2.passwordMask
+import com.orchel.catalog.g2.isPrivate
 import com.orchel.catalog.g2.rememberEchoingTextFieldState
 import com.orchel.catalog.g2.textFieldContentType
 import com.orchel.catalog.orchel.partHeight
@@ -78,7 +79,7 @@ internal object OrchelTextField : TextFieldComponent() {
     @Composable
     override fun Draw(model: TextFieldModel, modifier: Modifier) {
         val focus = LocalFocusManager.current
-        val state = rememberEchoingTextFieldState(model.value, model.onChange)
+        val state = rememberEchoingTextFieldState(model.value, model.variant.isPrivate, model.onChange)
         val interactions = remember { MutableInteractionSource() }
         val focused by interactions.collectIsFocusedAsState()
         val empty by remember(state) { derivedStateOf { state.text.isEmpty() } }

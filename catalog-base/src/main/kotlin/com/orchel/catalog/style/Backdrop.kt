@@ -63,6 +63,9 @@ internal fun Modifier.backdropSource(layers: BackdropLayers, index: Int): Modifi
     }
 }
 
+/** The widest blur drawn, as a shadow's: past it the layer round the box would outgrow what a GPU holds, and nothing behind it can be told apart. */
+private const val MOST_BLUR_DP = 200f
+
 /** The Canvas's blur radius in dp as Android's blur radius in px: sigma = 0.43 × blur, radius = (sigma − 0.5) ÷ 0.57735 (Skia's conversion). */
 private fun blurRadiusPx(blurDp: Float, density: Float): Float = ((0.43f * blurDp * density - 0.5f) / 0.57735f).coerceAtLeast(0.01f)
 
@@ -74,13 +77,14 @@ internal fun Modifier.backdrop(spec: BackdropSpec, shape: Shape, behind: Backdro
         val clip = androidx.compose.ui.graphics.Path().apply { addOutline(outline) }
         val blurs = behind != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
         val blurLayer = if (blurs) obtainGraphicsLayer() else null
-        val sigma = 0.43f * spec.blur * density
+        val blur = spec.blur.coerceIn(0f, MOST_BLUR_DP)
+        val sigma = 0.43f * blur * density
         // What lies just past the box's edge blurs into it too: three standard deviations round it.
         val pad = ceil(3f * sigma).toInt()
         onDrawBehind {
             clipPath(clip) {
                 if (blurLayer != null && behind != null) {
-                    val radius = blurRadiusPx(spec.blur, density)
+                    val radius = blurRadiusPx(blur, density)
                     blurLayer.renderEffect = BlurEffect(radius, radius, TileMode.Clamp)
                     blurLayer.topLeft = IntOffset(-pad, -pad)
                     blurLayer.record(IntSize(size.width.roundToInt() + 2 * pad, size.height.roundToInt() + 2 * pad)) {

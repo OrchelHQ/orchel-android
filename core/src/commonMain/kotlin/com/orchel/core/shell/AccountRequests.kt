@@ -20,7 +20,8 @@ import kotlinx.coroutines.launch
 
 /**
  * What a surface can show of the account: whether one request is being made, why the last did not go
- * through, who is signed in, as what, and for how many more seconds the service would refuse another code.
+ * through, who is signed in, as what, for how many more seconds the service would refuse another code, and
+ * which providers' sheets this device has to show.
  */
 data class AccountView(
     val busy: Boolean = false,
@@ -30,6 +31,9 @@ data class AccountView(
     val waitSeconds: Int = 0,
     /** The native sheet for deleting the account is open. */
     val confirmingDelete: Boolean = false,
+    /** Whether a screen may offer Google's sheet, and Apple's: they never change while the shell runs. */
+    val google: Boolean = false,
+    val apple: Boolean = false,
 )
 
 /**
@@ -41,10 +45,12 @@ class AccountRequests(
     private val session: AccountSession,
     /** The Google sheet, from the optional `account-google` module; null where the app has none. */
     private val google: ProviderSignIn?,
+    /** Apple's sheet, from the iOS SDK's `OrchelAccountApple` library; null where the app has none, and on Android. */
+    private val apple: ProviderSignIn?,
     private val scope: CoroutineScope,
     private val diagnostics: DiagnosticsSink,
 ) {
-    private val _view = MutableStateFlow(AccountView())
+    private val _view = MutableStateFlow(AccountView(google = google != null, apple = apple != null))
     val view: StateFlow<AccountView> = _view.asStateFlow()
 
     private var waiting: Job? = null
@@ -78,6 +84,7 @@ class AccountRequests(
                 make { session.signInWithCode(email, code) }
             }
             AccountRequest.SignInWithGoogle -> make { session.signInWithGoogle(google) }
+            AccountRequest.SignInWithApple -> make { session.signInWithApple(apple) }
             AccountRequest.SignInAsGuest -> make { session.signInAsGuest() }
             AccountRequest.SignOut -> leave { session.signOut(); AccountAnswer.Ok(Unit) }
             AccountRequest.SignOutEverywhere -> leave { session.signOutEverywhere() }

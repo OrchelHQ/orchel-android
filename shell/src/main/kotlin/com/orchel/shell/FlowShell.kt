@@ -1,8 +1,8 @@
 package com.orchel.shell
 
 import com.orchel.core.plugin.ShellPlugins
-import com.orchel.core.plugin.DeviceFiles
 import android.os.SystemClock
+import androidx.activity.ComponentActivity
 import androidx.compose.foundation.ScrollState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.lifecycle.SavedStateHandle
@@ -13,6 +13,8 @@ import com.orchel.catalog.CatalogPack
 import com.orchel.catalog.Material3Pack
 import com.orchel.catalog.NavigationSelection
 import com.orchel.catalog.catalogPackOf
+import com.orchel.catalog.extension.OrchelCatalog
+import com.orchel.catalog.extension.actionPlugins
 import com.orchel.core.account.PeopleSource
 import com.orchel.core.account.ProviderSignIn
 import com.orchel.core.action.ActionNotice
@@ -24,7 +26,9 @@ import com.orchel.core.flow.Panes
 import com.orchel.core.load.ReleaseComposer
 import com.orchel.core.load.SurfaceComposer
 import com.orchel.core.pack.ResolvedPack
+import com.orchel.core.shell.ActionSending
 import com.orchel.core.shell.FlowController
+import com.orchel.core.shell.SendingBar
 import com.orchel.core.shell.RootScroll
 import com.orchel.core.shell.SavedStateStore
 import com.orchel.core.shell.Selection
@@ -165,8 +169,12 @@ class FlowShell(
      * module's plugin, by name. None by default, so a device event answers `unavailable`.
      */
     plugins: ShellPlugins = ShellPlugins(),
-    /** The app's store of the photos its device events keep, which an Image bound to a photo target draws from; the camera and photo plugins are given the same one. */
-    val files: DeviceFiles? = null,
+    /**
+     * The app's files on this phone ([PluginSupport.files]): what its device events keep, which an Image
+     * bound to a photo target draws and an action's file argument sends, and the files its records hold.
+     * The camera, photo and files plugins are given the same one. An app without it sends and shows none.
+     */
+    val files: ShellFiles? = null,
     /** The nearby-device list the shell's screen draws; the Bluetooth plugin is given the same one. */
     val picker: DevicePicker = DevicePicker.shared,
     /** Where definitions come from: the release the phone holds. */
@@ -191,6 +199,9 @@ class FlowShell(
     /** The root's scroll position, kept while another surface is on top so back returns to the same place. */
     var rootScroll: ScrollState = ScrollState(0)
         private set
+
+    /** The activity [FlowShellScreen] is drawn in, which an app's own action is run over (native-reach); null while none draws it. */
+    internal var onScreen: ComponentActivity? = null
 
     /** The wait of the declared action [onAction] just started (catalog-gaps), taken by the renderer right after the call. */
     private var raised: ActionWait? = null
@@ -261,10 +272,30 @@ class FlowShell(
         onThemeChanged = { onThemeChanged(_activePack.value) },
         people = people,
         google = google,
-        plugins = plugins,
+        // native-reach: the installed catalog's own actions, run as plugins are.
+        plugins = ShellPlugins(plugins.installed + OrchelCatalog.actionPlugins { onScreen?.let { ShellActionHost(it) { onScreen } } }),
         composer = composer,
         rootScroll = scroll,
+        files = backend.files?.let { files?.appFiles(it, viewModelScope) },
     )
+
+    /** Where an Image or Avatar bound to a record's file draws it from, which [FlowShellScreen] provides to every surface. */
+    internal val pictures: ShellPictures? = files?.let { ShellPictures(controller) }
+
+    /** Whose record pictures the loader holds in memory; the screen lets them go when another person is here. */
+    internal var picturesOf: String? = null
+
+    /** The pressed actions whose files are on their way and how far they have got (app-files); the Button that raised one is busy until its answer. */
+    val sending: StateFlow<List<ActionSending>> get() = controller.sending
+
+    /** The person gave up on the files of the invocation [id]: the action does not run. */
+    fun cancelSending(id: Long) = controller.cancelSending(id)
+
+    /** What [FlowShellScreen] draws of [sending]: one bar over all of it, null while there is nothing to say. */
+    val sendingBar: StateFlow<SendingBar?> get() = controller.sendingBar
+
+    /** The bar's Cancel: gives up on the press made last of those on their way. */
+    fun cancelNewestSending() = controller.cancelNewestSending()
 
     val state: StateFlow<ShellUiState> = controller.state.mapState { it.android() }
 
@@ -282,6 +313,9 @@ class FlowShell(
 
     /** What the built-in account requests show; for an app without accounts, nobody. */
     val account: StateFlow<AccountView> get() = controller.account
+
+    /** Whether [entry]'s screen holds something private ([FlowController.isPrivate]): [KeepOutOfRecents] while it is drawn. */
+    internal fun isPrivate(entry: StackEntry): Boolean = controller.isPrivate(entry.core)
 
     /** The back stack, bottom first; the screen shows the top entry. */
     val entries: StateFlow<List<StackEntry>> = controller.entries.mapState { list -> list.map { it.android } }

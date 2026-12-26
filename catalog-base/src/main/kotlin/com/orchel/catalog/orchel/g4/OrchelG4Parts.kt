@@ -103,11 +103,11 @@ internal fun OrchelG4IconButton(icon: String, description: String, onClick: () -
 /**
  * The Orchel pack's media controls, for Video and AudioPlayer (part `controls`), drawn by the
  * caller's `recipe("Video")` or `recipe("AudioPlayer")`, which name the same details: a filled icon
- * button that plays, pauses or plays again, a seek track drawn on foundation (tap or drag to a
- * position, adjust it, or step 10 seconds by accessibility actions), and the time.
+ * button that plays, pauses or plays again (named with the media's [description]), a seek track drawn
+ * on foundation (tap or drag to a position, adjust it, or step 10 seconds by accessibility actions), and the time.
  */
 @Composable
-internal fun OrchelMediaControls(playback: Playback, recipe: Recipe, modifier: Modifier = Modifier, part: String? = null) {
+internal fun OrchelMediaControls(playback: Playback, recipe: Recipe, description: String?, modifier: Modifier = Modifier, part: String? = null) {
     val time = recipe.part("controlsTime")
     val (icon, name) = when (playback.face) {
         Playback.Status.PLAYING -> iconRole("pause") to playback.action
@@ -122,7 +122,7 @@ internal fun OrchelMediaControls(playback: Playback, recipe: Recipe, modifier: M
         // Reported as the anatomy's [part] when the controls are one of the component's parts (a Video's `controls`).
         val play = recipe.part("controlsPlay")
         val looks = if (part == null) Modifier else Modifier.reportLooks { listOf(play.surfaceLook(part, inset = true).with(play.glyphLook(part, icon))) }
-        OrchelG4IconButton(icon, name, playback::toggle, recipe, "controlsPlay", modifier = looks, enabled = playback.enabled, disabledAlpha = recipe.part("controlsDisabled").opacity ?: 1f)
+        OrchelG4IconButton(icon, G4Strings.media(name, description), playback::toggle, recipe, "controlsPlay", modifier = looks, enabled = playback.enabled, disabledAlpha = recipe.part("controlsDisabled").opacity ?: 1f)
         SeekTrack(playback, recipe, Modifier.weight(1f))
         OrchelG4Text("${G4Strings.time(playback.positionMs)} / ${G4Strings.time(playback.durationMs)}", time.type, time.content)
     }

@@ -66,8 +66,8 @@ class StorageFull(val most: Long?) : Exception()
  * - `staging/<sha256>`: whole, checked parts of a release still arriving, each written beside its name
  *   and renamed into it, so nothing half-written is ever read;
  * - `state.json`: [BundleState], replaced in one rename, which is the switch;
- * - `learned-keys.json`: the signing keys learned through endorsements ([BundleTrust]);
- * - `channel.json`: the last good channel with its signature ([com.orchel.core.channel.ReleaseChannel];
+ * - `learned-keys.json`: the signing keys learned through endorsements, and those revoked ([BundleTrust]);
+ * - `channel.json`: the last good channel with its signature and when it was heard ([com.orchel.core.channel.ReleaseChannel];
  *   device-composes), replaced in one rename as the state is;
  * - `rollout-seed`: the install's random number, by which it falls in or out of a rollout, sent nowhere;
  * - `reports.json`: what was reported to the Registry today ([com.orchel.core.report.DeviceReports]);
@@ -266,11 +266,11 @@ class BundleStore(
 
     private val channelFile get() = directory.child("channel.json")
 
-    /** The kept channel as it arrived: its exact bytes, their signature and the key that made it; null when none is kept or it cannot be read. */
-    internal fun channel(): StoredIndex? = lock.withLock {
+    /** The kept channel as it arrived, its exact bytes, their signature and the key that made it, and when; null when none is kept or it cannot be read. */
+    internal fun channel(): HeardChannel? = lock.withLock {
         try {
             val kept = channelFile.takeIf { it.fileExists() }?.let { json.decodeFromString(KeptChannel.serializer(), it.readFileText()) } ?: return@withLock null
-            StoredIndex(Base64Standard.decode(kept.channel), Base64Standard.decode(kept.signature), kept.keyId)
+            HeardChannel(StoredIndex(Base64Standard.decode(kept.channel), Base64Standard.decode(kept.signature), kept.keyId), kept.heardAt)
         } catch (_: SerializationException) {
             null
         } catch (_: IllegalArgumentException) {
@@ -280,10 +280,11 @@ class BundleStore(
         }
     }
 
-    /** Replaces the kept channel, bytes and signature together, in one rename. */
-    internal fun keepChannel(signed: StoredIndex) = lock.withLock {
+    /** Replaces the kept channel, bytes, signature and time together, in one rename. */
+    internal fun keepChannel(heard: HeardChannel) = lock.withLock {
         directory.makeDirectories()
-        val kept = KeptChannel(Base64Standard.encode(signed.bytes), Base64Standard.encode(signed.signature), signed.keyId)
+        val signed = heard.index
+        val kept = KeptChannel(Base64Standard.encode(signed.bytes), Base64Standard.encode(signed.signature), signed.keyId, heard.heardAt)
         replace(channelFile, json.encodeToString(KeptChannel.serializer(), kept).encodeToByteArray())
     }
 
@@ -360,9 +361,12 @@ class BundleStore(
 private const val PASSED = "passed"
 private const val REFUSED = "refused"
 
-/** `channel.json`: the channel's exact bytes and their signature, base64, in one file so the two never part. */
+/** `channel.json`: the channel's exact bytes and their signature, base64, in one file so the two never part, and when it was last heard. */
 @Serializable
-private class KeptChannel(val channel: String, val signature: String, val keyId: String)
+private class KeptChannel(val channel: String, val signature: String, val keyId: String, val heardAt: Long? = null)
+
+/** The kept channel and when the environment last said it, in milliseconds of the device's wall clock (release-trust). */
+internal class HeardChannel(val index: StoredIndex, val heardAt: Long?)
 
 /** A kept signed document, an index or the channel: its exact [bytes], [signature] and the [keyId] that made it. */
 class StoredIndex(val bytes: ByteArray, val signature: ByteArray, val keyId: String)

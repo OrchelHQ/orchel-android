@@ -13,10 +13,10 @@ import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import com.orchel.core.plugin.DeviceFiles
-import com.orchel.core.plugin.DirectoryDeviceFiles
 import java.io.ByteArrayOutputStream
 import java.util.UUID
 import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlin.math.max
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -28,23 +28,44 @@ import kotlinx.coroutines.withContext
  * [DeviceFiles]. Nothing here logs or keeps a value.
  */
 object PluginSupport {
-    /** The app's own photo store: `orchel-files/` in its private files directory. Give the same one to [FlowShell] and the camera and photo plugins. */
-    fun files(context: Context): DeviceFiles = DirectoryDeviceFiles(java.io.File(context.applicationContext.filesDir, DirectoryDeviceFiles.FOLDER))
+    /** The app's files on this phone, in its private storage. Give the same one to [FlowShell] and the camera, photo and files plugins. */
+    fun files(context: Context): ShellFiles = ShellFiles.of(context.applicationContext)
 
     /**
      * Runs [contract] with [input] from [activity] and answers its result. Registered on the activity's
-     * own registry for this one call, so it works whenever the activity is on screen, and unregistered
-     * when it answers or the caller stops waiting.
+     * own registry for this one call, so it works whenever the activity is on screen. When the system
+     * replaces the activity meanwhile, its result, which goes to the new one, is still the answer. Throws
+     * when the activity is gone for good, so a caller never waits for an answer nobody will give.
      */
-    suspend fun <I, O> launch(activity: ComponentActivity, contract: ActivityResultContract<I, O>, input: I): O = withContext(Dispatchers.Main) {
-        suspendCancellableCoroutine { waiting ->
-            var launcher: ActivityResultLauncher<I>? = null
-            launcher = activity.activityResultRegistry.register("orchel.plugin.${UUID.randomUUID()}", contract) { result ->
-                launcher?.unregister()
-                if (waiting.isActive) waiting.resume(result)
+    suspend fun <I, O> launch(activity: ComponentActivity, contract: ActivityResultContract<I, O>, input: I): O = launch(activity, contract, input) {}
+
+    /** [launch], telling [onReplaced] each activity that takes over while it waits. */
+    internal suspend fun <I, O> launch(
+        activity: ComponentActivity,
+        contract: ActivityResultContract<I, O>,
+        input: I,
+        onReplaced: (ComponentActivity) -> Unit,
+    ): O = withContext(Dispatchers.Main) {
+        check(!activity.isDestroyed) { GONE }
+        val key = "orchel.plugin.${UUID.randomUUID()}"
+        var launcher: ActivityResultLauncher<I>? = null
+        var follower: ActivityFollower? = null
+        try {
+            suspendCancellableCoroutine { waiting ->
+                // The same key on each: a replaced activity's registry restores the request it was launched with.
+                fun listen(on: ComponentActivity): ActivityResultLauncher<I> =
+                    on.activityResultRegistry.register(key, contract) { if (waiting.isActive) waiting.resume(it) }.also { launcher = it }
+                follower = ActivityFollower(
+                    activity,
+                    key,
+                    onReplaced = { listen(it); onReplaced(it) },
+                    onGone = { if (waiting.isActive) waiting.resumeWithException(IllegalStateException(GONE)) },
+                )
+                listen(activity).launch(input)
             }
-            waiting.invokeOnCancellation { launcher.unregister() }
-            launcher.launch(input)
+        } finally {
+            follower?.stop()
+            launcher?.unregister()
         }
     }
 
@@ -53,10 +74,13 @@ object PluginSupport {
         permissions.all { ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED }
 
     /** Asks the OS for whichever of [permissions] are not granted yet, and answers which are granted after; nothing is asked when all are. */
-    suspend fun ask(activity: ComponentActivity, permissions: Collection<String>): Set<String> {
+    suspend fun ask(activity: ComponentActivity, permissions: Collection<String>): Set<String> = ask(activity, permissions) {}
+
+    /** [ask], telling [onReplaced] each activity that takes over while it waits. */
+    internal suspend fun ask(activity: ComponentActivity, permissions: Collection<String>, onReplaced: (ComponentActivity) -> Unit): Set<String> {
         val missing = permissions.filterNot { granted(activity, listOf(it)) }
         if (missing.isEmpty()) return permissions.toSet()
-        val answer = launch(activity, ActivityResultContracts.RequestMultiplePermissions(), missing.toTypedArray())
+        val answer = launch(activity, ActivityResultContracts.RequestMultiplePermissions(), missing.toTypedArray(), onReplaced)
         return permissions.filterTo(linkedSetOf()) { it !in missing || answer[it] == true }
     }
 
@@ -100,4 +124,5 @@ object PluginSupport {
     }
 
     private const val JPEG_QUALITY = 85
+    private const val GONE = "the activity is gone"
 }

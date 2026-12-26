@@ -1,10 +1,13 @@
 package com.orchel.core.bundle
 
+import com.orchel.core.expr.Expressions
+import com.orchel.core.plugin.DeviceEvents
 import com.orchel.core.profile.BaseProfile
 import com.orchel.core.profile.CatalogRefs
 import com.orchel.core.protocol.BundleRequires
 import com.orchel.core.protocol.ClientAdvertisement
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -17,7 +20,8 @@ import kotlinx.serialization.json.JsonPrimitive
  * A release fits by its release-level requirements alone ([missing]); the catalog id is never a fit
  * rule. Each screen of a fitting release is drawable when every component it needs ([hardComponents])
  * is advertised at the digest the release's `requires.components` names ([lackingComponents]); one
- * that is not is shown as "Update the app to use this", never dropped and never a crash.
+ * that is not is shown as "Update the app to use this", never dropped and never a crash. The app's own
+ * actions and functions (native-reach) are needed, named and held the same way, in the same map.
  */
 object ReleaseFit {
     /** The A2UI component-metadata key a fallback is annotated under, and the annotation's name. */
@@ -84,17 +88,40 @@ object ReleaseFit {
         return (extensions[FALLBACK] as? JsonPrimitive)?.takeIf { it.isString }?.content
     }
 
-    /** The components a screen needs to be drawn, sorted and once: every node's but a node's that carries a fallback. */
-    fun hardComponents(components: List<JsonObject>): List<String> =
-        components.filter { fallbackOf(it) == null }.mapNotNull { (it["component"] as? JsonPrimitive)?.content }.distinct().sorted()
+    /**
+     * What [node] needs of the build: its component, and, anywhere inside it, each of the app's own
+     * actions it raises (`app.<name>`) and own functions it calls (native-reach). All three are held by
+     * digest under one map, and their names cannot meet.
+     */
+    private fun needsOf(node: JsonObject): Set<String> = buildSet {
+        (node["component"] as? JsonPrimitive)?.content?.let(::add)
+        ownEvents(node)
+        addAll(Expressions.ownCalls(node))
+    }
 
-    /** Every component a screen names, hard or soft, sorted and once. */
-    fun allComponents(components: List<JsonObject>): List<String> =
-        components.mapNotNull { (it["component"] as? JsonPrimitive)?.content }.distinct().sorted()
+    private fun MutableSet<String>.ownEvents(value: JsonElement) {
+        when (value) {
+            is JsonArray -> value.forEach { ownEvents(it) }
+            is JsonObject -> {
+                val name = ((value["event"] as? JsonObject)?.get("name") as? JsonPrimitive)?.takeIf { it.isString }?.content
+                if (name != null && DeviceEvents.isOwn(name)) add(name)
+                value.values.forEach { ownEvents(it) }
+            }
+            else -> Unit
+        }
+    }
+
+    /** What a screen needs to be drawn, components with the own actions and functions, sorted and once: every node's but a node's that carries a fallback. */
+    fun hardComponents(components: List<JsonObject>): List<String> =
+        components.filter { fallbackOf(it) == null }.flatMapTo(mutableSetOf(), ::needsOf).sorted()
+
+    /** Everything a screen names, hard or soft, sorted and once. */
+    fun allComponents(components: List<JsonObject>): List<String> = components.flatMapTo(mutableSetOf(), ::needsOf).sorted()
 
     /**
      * [components] as this build draws them (native-components, D5): each node carrying a fallback
-     * keeps its own component where [drawable] says the build holds it as required, its annotation
+     * keeps its own component where [drawable] says the build holds it, and the own actions and
+     * functions it names (native-reach), as required, its annotation
      * removed (the v0.9 wire the device draws through has no `@metadata`); otherwise its place takes
      * the fallback node's body under its own id, and the fallback node itself goes. The nodes reached
      * only through what was replaced or set aside (a drawn node's fallback subtree, a replaced node's
@@ -109,8 +136,7 @@ object ReleaseFit {
         for (node in components) {
             val fallback = fallbackOf(node) ?: continue
             val id = node.id() ?: continue
-            val type = (node["component"] as? JsonPrimitive)?.content
-            if (type != null && drawable(type)) {
+            if ("component" in node && needsOf(node).all(drawable)) {
                 replaced[id] = JsonObject(node - METADATA)
             } else {
                 val body = byId[fallback]?.takeIf { fallback != id } ?: continue
@@ -163,7 +189,7 @@ object ReleaseFit {
         return seen
     }
 
-    private fun named(value: kotlinx.serialization.json.JsonElement): List<String> = when (value) {
+    private fun named(value: JsonElement): List<String> = when (value) {
         is JsonPrimitive -> listOfNotNull(value.takeIf { it.isString }?.content)
         is JsonArray -> value.flatMap(::named)
         is JsonObject -> listOfNotNull((value["componentId"] as? JsonPrimitive)?.takeIf { it.isString }?.content)

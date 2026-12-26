@@ -8,7 +8,6 @@ pluginManagement {
             }
         }
         mavenCentral()
-        gradlePluginPortal()
     }
 }
 
@@ -28,10 +27,10 @@ include(":renderer-compose")
 include(":shell")
 // Google's sign-in sheet, for an app that offers it: optional (backend-sign-in).
 include(":account-google")
-// The device capabilities (device-capabilities), one module per plugin so an app's build declares only
+// The device capabilities (device-capabilities, base-reach), one module per plugin so an app's build declares only
 // the permissions of the plugins it adds.
-include(":capabilities-biometrics", ":capabilities-bluetooth", ":capabilities-camera", ":capabilities-location", ":capabilities-notifications", ":capabilities-photos", ":capabilities-share")
-listOf("biometrics", "bluetooth", "camera", "location", "notifications", "photos", "share").forEach { project(":capabilities-$it").projectDir = file("capabilities/$it") }
+include(":capabilities-biometrics", ":capabilities-bluetooth", ":capabilities-camera", ":capabilities-files", ":capabilities-handoff", ":capabilities-haptics", ":capabilities-location", ":capabilities-notifications", ":capabilities-photos", ":capabilities-review", ":capabilities-scanner", ":capabilities-share")
+listOf("biometrics", "bluetooth", "camera", "files", "handoff", "haptics", "location", "notifications", "photos", "review", "scanner", "share").forEach { project(":capabilities-$it").projectDir = file("capabilities/$it") }
 include(":catalog-testing")
 // The SDK's pins as a published Gradle version catalog, `ai.orchel:versions` (sdk-publish), which an
 // app's host reads as its `libs` catalog.

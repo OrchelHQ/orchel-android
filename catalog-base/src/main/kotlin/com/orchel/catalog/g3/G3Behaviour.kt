@@ -1,5 +1,6 @@
 package com.orchel.catalog.g3
 
+import com.orchel.catalog.orZero
 import com.orchel.catalog.overlay.OpensWhenDrawnOpen
 import android.provider.Settings
 import androidx.a2ui.compose.runtime.A2uiComponentProperties
@@ -432,7 +433,7 @@ internal class MeterReading(
     /** catalog-reach `format: percent`: shown as the share of the range, a whole percent in the platform's format, and said as a percent. */
     val percent: Boolean = false,
 ) {
-    val fraction: Float get() = ((value - min) / (max - min)).toFloat().coerceIn(0f, 1f)
+    val fraction: Float get() = ((value - min) / (max - min)).toFloat().orZero().coerceIn(0f, 1f)
     val outside: Boolean get() = level != MeterLevel.NORMAL
 
     /** The share of the range as a whole percent (not held to 0 to 100: a value past the range says so). */

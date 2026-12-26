@@ -194,18 +194,31 @@ class AccountSession(
 
     suspend fun signInAsGuest(): AccountAnswer<AccountState.Present> = signIn { routes.guest() }
 
-    /** Through [provider]'s own sheet, with a nonce of the service's own. */
-    suspend fun signInWithGoogle(provider: ProviderSignIn?): AccountAnswer<AccountState.Present> {
+    suspend fun signInWithGoogle(provider: ProviderSignIn?): AccountAnswer<AccountState.Present> =
+        signInThrough(provider) { answer, nonce -> routes.google(answer.idToken, nonce) }
+
+    suspend fun signInWithApple(provider: ProviderSignIn?): AccountAnswer<AccountState.Present> =
+        signInThrough(provider) { answer, nonce ->
+            // The service takes no sign-in of Apple's it could not revoke, so none is sent without its code.
+            val code = answer.authorizationCode ?: return@signInThrough AccountAnswer.Refused(AccountCode.PROVIDER_UNAVAILABLE)
+            routes.apple(answer.idToken, nonce, code)
+        }
+
+    /** Through [provider]'s own sheet, with a nonce of the service's own; [send] gives the service what the sheet answered. */
+    private suspend fun signInThrough(
+        provider: ProviderSignIn?,
+        send: suspend (ProviderAnswer.Token, nonce: String) -> AccountAnswer<SignedIn>,
+    ): AccountAnswer<AccountState.Present> {
         if (provider == null) return AccountAnswer.Refused(AccountCode.PROVIDER_UNAVAILABLE)
         return signIn {
             val challenge = when (val asked = routes.challenge()) {
                 is AccountAnswer.Refused -> return@signIn asked
                 is AccountAnswer.Ok -> asked.value
             }
-            when (val answer = provider.idToken(challenge.nonce)) {
+            when (val answer = provider.signIn(challenge.nonce)) {
                 ProviderAnswer.Cancelled -> AccountAnswer.Refused(AccountCode.PROVIDER_CANCELLED)
                 ProviderAnswer.Unavailable -> AccountAnswer.Refused(AccountCode.PROVIDER_UNAVAILABLE)
-                is ProviderAnswer.Token -> routes.google(answer.idToken, challenge.nonce)
+                is ProviderAnswer.Token -> send(answer, challenge.nonce)
             }
         }
     }

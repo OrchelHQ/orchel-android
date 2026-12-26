@@ -9,7 +9,7 @@ import com.orchel.core.profile.BaseProfile.PropertyRule as R
 
 internal object BaseCatalogRules {
     /** SHA-256 of the manifest's bytes followed by the catalog's, as synced. */
-    const val SOURCE_DIGEST = "5e71284ad416fb6482416e0afe6a483c7882b9c136fee49b14dfc9dd583f7991"
+    const val SOURCE_DIGEST = "47540957fc09efdc3e856023b2bf6f9a243bdc998ff355d41a76d890886659ee"
 
     val components: Map<String, BaseProfile.ComponentRule> by lazy {
         linkedMapOf(
@@ -758,6 +758,23 @@ internal object BaseCatalogRules {
         "take" to "array",
         "some" to "boolean",
         "pluralize" to "string",
+        "add" to "number",
+        "subtract" to "number",
+        "multiply" to "number",
+        "divide" to "number",
+        "round" to "number",
+        "sum" to "number",
+        "min" to "number",
+        "max" to "number",
+        "number" to "number",
+        "today" to "string",
+        "now" to "string",
+        "dateAdd" to "string",
+        "dateDiff" to "number",
+        "dateCompare" to "boolean",
+        "formatNumber" to "string",
+        "formatCurrency" to "string",
+        "formatDate" to "string",
         "set" to "void",
         "toggle" to "void",
         "append" to "void",

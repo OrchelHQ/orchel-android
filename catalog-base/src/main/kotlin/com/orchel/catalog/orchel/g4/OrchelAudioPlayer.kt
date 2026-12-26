@@ -47,7 +47,7 @@ internal object OrchelAudioPlayer : AudioPlayerComponent() {
                 OrchelG4Text(model.description ?: "Audio", title.type, title.content, Modifier.weight(1f).reportLooks { listOf(title.textLook("title")) })
                 OrchelG4Text(G4Strings.status(model.playback.shown), status.type, status.content, Modifier.politeStatus())
             }
-            OrchelMediaControls(model.playback, recipe)
+            OrchelMediaControls(model.playback, recipe, model.description)
         }
     }
 }

@@ -39,8 +39,9 @@ data class GradientSpec(val radial: Boolean, val stops: List<GradientStop>, val 
         val b = Offset(to.x * size.width, to.y * size.height)
         val length = hypot(b.x - a.x, b.y - a.y)
         if (!(length > MIN_LENGTH) || !length.isFinite()) return null
-        val colors = stops.map { it.color }
-        val at = stops.map { it.at.coerceIn(0f, 1f) }
+        val drawn = canvasStops(stops)
+        val colors = drawn.map { it.color }
+        val at = drawn.map { it.at.coerceIn(0f, 1f) }
         return if (radial) RadialGradientShader(a, length, colors, at, TileMode.Clamp) else LinearGradientShader(a, b, colors, at, TileMode.Clamp)
     }
 
@@ -54,6 +55,35 @@ data class GradientSpec(val radial: Boolean, val stops: List<GradientStop>, val 
         const val MIN_LENGTH = 0.0001f
     }
 }
+
+/**
+ * decoration-fallback: [stops] as the platform must be given them to draw what the canvas draws. The
+ * canvas mixes a colour and its opacity apart; the platform mixes them multiplied together, which is
+ * another colour between two stops of different opacities. Between such a pair, and only there, the
+ * colours the canvas would draw are written as stops of their own; the rest are as they were.
+ */
+internal fun canvasStops(stops: List<GradientStop>): List<GradientStop> {
+    if (stops.zipWithNext().none { (a, b) -> fades(a, b) }) return stops
+    return buildList {
+        add(stops.first())
+        for ((a, b) in stops.zipWithNext()) {
+            if (fades(a, b)) {
+                for (i in 1 until FADE_STEPS) {
+                    val t = i / FADE_STEPS.toFloat()
+                    fun mix(from: Float, to: Float) = from + (to - from) * t
+                    val colour = Color(mix(a.color.red, b.color.red), mix(a.color.green, b.color.green), mix(a.color.blue, b.color.blue), mix(a.color.alpha, b.color.alpha))
+                    add(GradientStop(colour, mix(a.at, b.at)))
+                }
+            }
+            add(b)
+        }
+    }
+}
+
+private fun fades(a: GradientStop, b: GradientStop): Boolean = a.color.alpha != b.color.alpha && b.at > a.at
+
+/** Steps between two stops that fade: mixed between them, at most 255 / (4 x 16 x 16), a quarter of a level, from the canvas. */
+private const val FADE_STEPS = 16
 
 private data class GradientBrush(val spec: GradientSpec) : ShaderBrush() {
     override fun createShader(size: Size): Shader =

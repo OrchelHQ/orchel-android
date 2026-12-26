@@ -72,6 +72,7 @@ import com.orchel.catalog.g2.counterText
 import com.orchel.catalog.g2.keyboard
 import com.orchel.catalog.g2.lineLimits
 import com.orchel.catalog.g2.passwordMask
+import com.orchel.catalog.g2.isPrivate
 import com.orchel.catalog.g2.rememberEchoingTextFieldState
 import com.orchel.catalog.g2.textFieldContentType
 import com.orchel.catalog.g4.NavigationBarModel
@@ -514,7 +515,7 @@ internal fun LookTextField(model: TextFieldModel, raw: Map<*, *>, modifier: Modi
     val names = currentStyleNames()
     val look = remember(raw, names) { FieldLook(raw, StyleReader(names)) }
     val focus = LocalFocusManager.current
-    val state = rememberEchoingTextFieldState(model.value, model.onChange)
+    val state = rememberEchoingTextFieldState(model.value, model.variant.isPrivate, model.onChange)
     val interactions = remember { MutableInteractionSource() }
     val focused by interactions.collectIsFocusedAsState()
     // census-batch-2: the field keeps its own `focused` partner; the ring is beside it, on keyboard focus only.

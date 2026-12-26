@@ -1,5 +1,6 @@
 package com.orchel.catalog.g4
 
+import com.orchel.catalog.orZero
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -359,7 +360,7 @@ private fun DrawScope.drawBars(points: List<ChartPoint>, style: ChartStyle, high
             drawRect(style.pending, topLeft = Offset(x + (slot - bar) / 2, base - stub), size = Size(bar, stub))
             return@forEachIndexed
         }
-        val h = (value.coerceAtLeast(0.0) / top * (base - 4.dp.toPx())).toFloat() // layout: headroom above the tallest bar
+        val h = (value.coerceAtLeast(0.0) / top * (base - 4.dp.toPx())).toFloat().orZero() // layout: headroom above the tallest bar
         val colour = if (highlighted == null || highlighted == i) style.series else style.rest
         drawRect(colour, topLeft = Offset(x + (slot - bar) / 2, base - h), size = Size(bar, h))
     }
@@ -377,7 +378,7 @@ private fun DrawScope.drawLine(points: List<ChartPoint>, style: ChartStyle, area
     val xy = points.mapIndexed { i, point ->
         val value = point.value ?: return@mapIndexed null
         val centre = i * slot + slot / 2
-        Offset(if (rtl) size.width - centre else centre, (pad + (1 - (value - lo) / (hi - lo)) * (size.height - 2 * pad)).toFloat())
+        Offset(if (rtl) size.width - centre else centre, (pad + (1 - ((value - lo) / (hi - lo)).toFloat().orZero()) * (size.height - 2 * pad)))
     }
     // The line runs through consecutive points and stops before one still to come.
     val runs = mutableListOf<List<Offset>>()

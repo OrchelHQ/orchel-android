@@ -8,6 +8,17 @@ captures/
 .cxx/
 *.apk
 *.aab
-*.keystore
 .DS_Store
 .kotlin/
+
+# Key and secret files: a private key is never committed. The one below is for development and tests.
+.env
+.env.*
+*.keystore
+*.jks
+*.p12
+*.p8
+*.pem
+*.key
+*.mobileprovision
+!core/src/commonTest/resources/contracts/**/*.pem

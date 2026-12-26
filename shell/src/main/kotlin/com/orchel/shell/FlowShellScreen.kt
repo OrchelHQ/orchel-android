@@ -1,10 +1,15 @@
 package com.orchel.shell
 
+import com.orchel.catalog.g1.reducedMotion
 import com.orchel.catalog.media.LocalOrchelFiles
+import com.orchel.catalog.media.LocalStoredPictures
+import com.orchel.catalog.media.OrchelMedia
 import android.os.SystemClock
 import android.view.ViewTreeObserver
 import android.view.accessibility.AccessibilityManager
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -15,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -49,7 +55,14 @@ import com.orchel.catalog.measuredWindowClasses
 import com.orchel.catalog.measuredWindowWidthDp
 import com.orchel.core.flow.Panes
 import com.orchel.core.state.SizeClass
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -87,6 +100,8 @@ import androidx.compose.ui.unit.takeOrElse
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.LocalTextStyle
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.filter
 
 /**
@@ -143,7 +158,20 @@ fun FlowShellScreen(shell: FlowShell, copy: ShellCopy = ShellCopy(), modifier: M
     val window = measuredWindowClasses()
     val widthDp = measuredWindowWidthDp()
     SideEffect { shell.onWindow(window, widthDp) }
-    CompositionLocalProvider(LocalWindowClasses provides window, LocalOrchelFiles provides shell.files, com.orchel.catalog.media.LocalOrchelAssets provides shell.assets) { ShellContent(shell, copy, modifier) }
+    // native-reach: what an own action is presented over. A new activity takes over before the old one leaves.
+    val activity = LocalActivity.current as? ComponentActivity
+    DisposableEffect(shell, activity) {
+        shell.onScreen = activity
+        onDispose { if (shell.onScreen === activity) shell.onScreen = null }
+    }
+    val context = LocalContext.current
+    LaunchedEffect(shell) {
+        shell.state.map { it.subject }.distinctUntilChanged().collect { subject ->
+            if (shell.picturesOf != null && shell.picturesOf != subject) OrchelMedia.get(context).forgetStored()
+            shell.picturesOf = subject
+        }
+    }
+    CompositionLocalProvider(LocalWindowClasses provides window, LocalOrchelFiles provides shell.files, LocalStoredPictures provides shell.pictures, com.orchel.catalog.media.LocalOrchelAssets provides shell.assets) { ShellContent(shell, copy, modifier) }
 }
 
 @Composable
@@ -159,10 +187,15 @@ private fun ShellContent(shell: FlowShell, copy: ShellCopy, modifier: Modifier) 
     // The action bar lies over the surfaces' foot, above what they keep pinned there (a Scaffold's
     // bottom or bar, U22), so it never covers a pinned Save button nor moves the surface under it.
     val pinned = remember { PinnedBottom() }
-    Box(modifier) {
+    // How far the shell's foot is from the window's: what of the system bars its host leaves to it.
+    var foot by remember { mutableIntStateOf(Int.MAX_VALUE) }
+    val bars = WindowInsets.navigationBars.getBottom(LocalDensity.current)
+    Box(modifier.onGloballyPositioned { foot = (it.findRootCoordinates().size.height - it.positionInRoot().y - it.size.height).roundToInt() }) {
         Box(Modifier.fillMaxSize()) { CompositionLocalProvider(LocalPinnedBottom provides pinned) { PaneScreens(shell, copy, entries, layout) } }
         val above = with(LocalDensity.current) { pinned.pixels.toDp() }
-        Box(Modifier.align(Alignment.BottomCenter).padding(bottom = above).testTag(ShellTags.ACTION_BAR)) { ActionBar(shell, copy) }
+        Box(Modifier.align(Alignment.BottomCenter).padding(bottom = above).testTag(ShellTags.ACTION_BAR)) {
+            ActionBar(shell, copy, clear = if (pinned.pixels > 0) 0 else (bars - foot).coerceIn(0, bars))
+        }
         // Over everything when the installed version is below the environment's minimum (store-release).
         UpdateGate(shell, copy, Modifier.matchParentSize())
     }
@@ -222,6 +255,8 @@ object ShellTags {
     const val STATUS = "orchel.shell.status"
     /** The action bar's place over the surfaces' foot: preparing, an unknown outcome, a notice or the undo offer (U22). */
     const val ACTION_BAR = "orchel.shell.actionBar"
+    /** The row over the surfaces' foot while files are sent (app-files). */
+    const val SENDING = "orchel.shell.sending"
     /** The centred page drawn in place of a screen that is off (unavailable-state). */
     const val UNAVAILABLE = "orchel.shell.unavailable"
     /** The centred page drawn in place of a screen this build cannot draw (native-components, update-required). */
@@ -252,7 +287,7 @@ private fun PaneDivider(color: Color, width: Dp) {
 private fun EntryScreen(shell: FlowShell, copy: ShellCopy, entry: StackEntry, modifier: Modifier, pane: SizeClass?, backable: Boolean) {
     Column(modifier) {
         val view = entry.view
-        if (view != null) RouteScreen(view, entry.route, shell, copy, pane, backable) else RootScreen(shell, copy, entry, pane)
+        if (view != null) RouteScreen(view, entry, shell, copy, pane, backable) else RootScreen(shell, copy, entry, pane)
     }
 }
 
@@ -267,6 +302,7 @@ private fun RootScreen(shell: FlowShell, copy: ShellCopy, root: StackEntry?, pan
     val refreshing = state.status == ShellStatus.Loading && state.rootVisible && root != null
     if (!refreshing) StatusLine(state.status, copy, onRetry = shell::retry)
     if (state.rootVisible && root != null) {
+        KeepOutOfRecents(shell.isPrivate(root))
         val scroll = shell.rootScroll
         LaunchedEffect(scroll) {
             snapshotFlow { scroll.isScrollInProgress }.filter { !it }.collect { shell.onRootScrolled(scroll.value) }
@@ -290,7 +326,7 @@ private fun RootScreen(shell: FlowShell, copy: ShellCopy, root: StackEntry?, pan
  * own back action, system back, or the native button shown when the surface could not be.
  */
 @Composable
-private fun RouteScreen(view: RouteViewModel, route: String, shell: FlowShell, copy: ShellCopy, pane: SizeClass?, backable: Boolean) {
+private fun RouteScreen(view: RouteViewModel, entry: StackEntry, shell: FlowShell, copy: ShellCopy, pane: SizeClass?, backable: Boolean) {
     val status by view.status.collectAsStateWithLifecycle()
     val visible by view.visible.collectAsStateWithLifecycle()
     val reloading by view.reloading.collectAsStateWithLifecycle()
@@ -305,8 +341,8 @@ private fun RouteScreen(view: RouteViewModel, route: String, shell: FlowShell, c
     val text = when (val s = status) {
         RouteStatus.Loading -> copy.loading.takeIf { waiting }
         RouteStatus.Ready -> null
-        is RouteStatus.Failure -> copy.routeFailure(route, s.code)
-        is RouteStatus.Unsupported -> copy.unsupportedLine(s.code, route)
+        is RouteStatus.Failure -> copy.routeFailure(entry.route, s.code)
+        is RouteStatus.Unsupported -> copy.unsupportedLine(s.code, entry.route)
         RouteStatus.Unavailable, is RouteStatus.UpdateRequired -> null // drawn above, as their own page
     }
     val tokens = LocalOrchelTokens.current
@@ -330,6 +366,7 @@ private fun RouteScreen(view: RouteViewModel, route: String, shell: FlowShell, c
         }
     }
     if (visible) {
+        KeepOutOfRecents(shell.isPrivate(entry))
         Box(Modifier.fillMaxWidth()) {
             OrchelSurface(
                 renderer = shell.renderer,
@@ -409,10 +446,26 @@ private fun StatusLine(status: ShellStatus, copy: ShellCopy, onRetry: () -> Unit
  * undo. It closes after five seconds (the
  * shell's timer), or stays until dismissed while touch exploration (TalkBack) is on, since a timed
  * control fails WCAG 2.2.1. A notice, which offers only an acknowledgement, closes the same way,
- * after four seconds (ten for what was not done; U22). Both announce themselves politely.
+ * after four seconds (ten for what was not done; U22). Both announce themselves politely. Under them,
+ * while files are on their way, how far they have got ([SendingRow]). Its colour goes on for [clear]
+ * pixels under all of it, behind the system bars that lie over the shell's foot.
  */
 @Composable
-private fun ActionBar(shell: FlowShell, copy: ShellCopy) {
+private fun ActionBar(shell: FlowShell, copy: ShellCopy, clear: Int) {
+    val container = recipe("Toast").part("container").background
+    Column(
+        Modifier.drawBehind { drawRect(container) }.layout { measurable, constraints ->
+            val rows = measurable.measure(constraints)
+            layout(rows.width, if (rows.height == 0) 0 else rows.height + clear) { rows.place(0, 0) }
+        },
+    ) {
+        ActionLines(shell, copy)
+        SendingRow(shell, copy)
+    }
+}
+
+@Composable
+private fun ActionLines(shell: FlowShell, copy: ShellCopy) {
     val view by shell.actionView.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val screenReader = LocalTouchExploration.current ?: remember(context) {
@@ -431,6 +484,8 @@ private fun ActionBar(shell: FlowShell, copy: ShellCopy) {
         val text = notice.copy ?: when (notice.kind) {
             ActionNotice.Kind.UNDO_UNAVAILABLE -> copy.undoUnavailable
             ActionNotice.Kind.INCOMPLETE -> copy.incomplete
+            ActionNotice.Kind.NOT_SENT -> copy.notSent
+            ActionNotice.Kind.NOT_SENT_CONNECTION -> copy.notSentConnection
             ActionNotice.Kind.REFUSED, ActionNotice.Kind.NOT_MADE, ActionNotice.Kind.SESSION_LOST -> copy.notMade
             // Only ever raised with the declaration's words.
             ActionNotice.Kind.APPLIED -> ""
@@ -445,6 +500,43 @@ private fun ActionBar(shell: FlowShell, copy: ShellCopy) {
     BarRow(offer.copy) {
         BarAction(copy.undo) { shell.undo(offer.id) }
         if (screenReader) BarAction(copy.dismiss) { shell.dismissUndo(offer.id) }
+    }
+}
+
+/**
+ * How far the files of every press on its way have got (app-files), and Cancel, which gives up on the
+ * newest: on every screen while it lasts, in the colours of the bar above it. A screen reader says it
+ * once, as it appears, and finds the progress on the bar. With reduced motion the bar moves in steps.
+ */
+@Composable
+private fun SendingRow(shell: FlowShell, copy: ShellCopy) {
+    val bar = shell.sendingBar.collectAsStateWithLifecycle().value ?: return
+    val tokens = LocalOrchelTokens.current
+    val toast = recipe("Toast")
+    val drawn = if (reducedMotion()) bar.fraction else animateFloatAsState(bar.fraction, label = "sending").value
+    Surface(Modifier.testTag(ShellTags.SENDING), color = toast.part("container").background, contentColor = toast.part("text").content) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = tokens.layout.row.minHeight).padding(horizontal = tokens.layout.gutter, vertical = tokens.space.space050),
+            horizontalArrangement = Arrangement.spacedBy(tokens.space.space100),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(tokens.space.space050)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(tokens.space.space100)) {
+                    Text(copy.sending, style = tokens.wire.bodySmall, modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
+                    if (bar.total > 0) Text(copy.sendingAmount(bar.sentAmount, bar.totalAmount), style = tokens.wire.bodySmall)
+                }
+                val action = toast.part("action").content
+                LinearProgressIndicator(
+                    progress = { drawn },
+                    modifier = Modifier.fillMaxWidth().progressSemantics(bar.fraction),
+                    color = action,
+                    trackColor = action.copy(alpha = 0.3f),
+                    gapSize = 0.dp,
+                    drawStopIndicator = {},
+                )
+            }
+            BarAction(copy.cancel, shell::cancelNewestSending)
+        }
     }
 }
 

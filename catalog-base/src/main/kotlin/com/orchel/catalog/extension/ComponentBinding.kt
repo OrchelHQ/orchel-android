@@ -92,7 +92,7 @@ fun A2uiComponentScope.stringInput(properties: A2uiComponentProperties, key: Str
  * person types written through [input] once, and an echo of it never moving the cursor.
  */
 @Composable
-fun rememberInputText(input: InputState<String>): TextFieldState = rememberEchoingTextFieldState(input.value, input::write)
+fun rememberInputText(input: InputState<String>): TextFieldState = rememberEchoingTextFieldState(input.value, onChange = input::write)
 
 /** A two-way string-list `input` property. */
 @Composable

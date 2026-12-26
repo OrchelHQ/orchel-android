@@ -158,6 +158,20 @@ class ReleaseIcons(val member: BundleIcons) {
         val NAME = Regex("^[a-z0-9]+(-[a-z0-9]+)*$")
         const val NAME_MAX = 64
 
+        /**
+         * Whether every path of [drawing] can be drawn on both platforms: path data that reads to its end
+         * ([IconPathText]), a stroke wider than nothing, a dash of whole pairs that is not all gaps, and a
+         * box with a size.
+         */
+        fun drawable(drawing: IconDrawing): Boolean =
+            (drawing.box == null || boxed(drawing.box)) && (drawing.paths + drawing.filled.orEmpty()).all { path ->
+                IconPathText.wellFormed(path.d) && (!path.stroked || path.width != null) && (path.width == null || path.width in 0.0..IconPathText.MOST && path.width > 0) &&
+                    path.dash?.let { it.size >= 2 && it.size % 2 == 0 && it.all { n -> n in 0.0..IconPathText.MOST } && it.any { n -> n > 0 } } != false
+            }
+
+        /** Whether [box] is a box: four numbers within [IconPathText.MOST], its width and height above nothing. */
+        fun boxed(box: List<Double>): Boolean = IconBox.of(box) != null && box.all { it in -IconPathText.MOST..IconPathText.MOST }
+
         /** The most path data one of [drawing]'s forms holds: its paths' or its filled partner's. */
         fun pathBytes(drawing: IconDrawing): Int =
             listOfNotNull(drawing.paths, drawing.filled).maxOf { form -> form.sumOf { it.d.length } }

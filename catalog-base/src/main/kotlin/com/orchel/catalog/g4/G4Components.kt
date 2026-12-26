@@ -1,5 +1,6 @@
 package com.orchel.catalog.g4
 
+import com.orchel.catalog.whole
 import com.orchel.catalog.style.LookToolbar
 import com.orchel.catalog.style.LookCarousel
 import com.orchel.catalog.style.LookAccordion
@@ -91,7 +92,7 @@ internal fun Selection.over(shown: List<Int>): Selection =
 internal fun A2uiComponentScope.rememberSelection(properties: A2uiComponentProperties, key: String, count: Int): Selection {
     val input = numberInput(properties, key)
     var local by rememberSaveable { mutableIntStateOf(0) }
-    val raw = if (input.writable) input.value?.toInt() ?: 0 else local
+    val raw = if (input.writable) input.value?.whole() ?: 0 else local
     return Selection(raw.coerceIn(0, (count - 1).coerceAtLeast(0)), count) { next ->
         if (input.writable) input.write(next.toDouble()) else local = next
     }
@@ -255,7 +256,7 @@ internal abstract class PageIndicatorComponent : A2uiComponent {
 
     @Composable
     final override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
-        val count = (properties.bind(G4Schema.pageCount)?.toInt() ?: return).coerceIn(1, MAX_PAGES)
+        val count = (properties.bind(G4Schema.pageCount)?.whole() ?: return).coerceIn(1, MAX_PAGES)
         val selection = rememberSelection(properties, "current", count)
         // census-batch-5: a looked indicator draws its look under every drawer set.
         properties.lookObject()?.let { return com.orchel.catalog.style.LookPageIndicator(selection, it, modifier) }

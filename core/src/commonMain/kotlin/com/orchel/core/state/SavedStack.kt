@@ -31,7 +31,8 @@ data class SavedStack(val profile: String, val scopeVersion: Int, val entries: L
  * with no schema keyword of its own: a surface scope keeps the paths the person writes (drafts) and
  * those the SDK writes outside server data (presentation, such as a scroll position). Server data
  * is never kept, nor SDK paths inside it (a load's positions), because every
- * restored surface is loaded again; the flow, session and app scopes are derived, read again or on
+ * restored surface is loaded again; a `sensitive` or `secret` value is never kept
+ * whoever writes it, since the system holds the document outside the app; the flow, session and app scopes are derived, read again or on
  * disk already. Every value is bounded, and the whole document too.
  *
  * The document is checked like any input when read back (decision 6): another profile or
@@ -89,7 +90,7 @@ object SavedStacks {
                 "array" -> if (!holdsServerData(node)) {
                     (value as? JsonArray)?.forEachIndexed { i, item -> walk(node["items"] as? JsonObject, item, "$pointer/$i") }
                 }
-                else -> if (StatePaths.writerOf(node) in KEPT_WRITERS && withinBound(value)) put(pointer, value)
+                else -> if (StatePaths.writerOf(node) in KEPT_WRITERS && StatePaths.classOf(node) !in StatePaths.PRIVATE && withinBound(value)) put(pointer, value)
             }
         }
         walk(state.schema.schema, state.root, "")
@@ -206,7 +207,7 @@ object SavedStacks {
         }
         val leaf = node ?: return Refusal.RESTORE_PATH
         if (leaf.string("type") in setOf("object", "array") || StatePaths.COMPUTED in leaf) return Refusal.RESTORE_PATH
-        if (StatePaths.writerOf(leaf) !in KEPT_WRITERS) return Refusal.RESTORE_PATH
+        if (StatePaths.writerOf(leaf) !in KEPT_WRITERS || StatePaths.classOf(leaf) in StatePaths.PRIVATE) return Refusal.RESTORE_PATH
         // The declared type and bounds, as the engine checks a write, and the saved-state bound.
         if (!withinBound(value) || !leafValid(leaf, value)) return Refusal.RESTORE_BOUND
         return null

@@ -8,6 +8,7 @@ import androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import com.orchel.core.plugin.DeviceEvents
 import com.orchel.core.plugin.DevicePlugin
 import com.orchel.core.plugin.PluginRequest
 import com.orchel.core.plugin.PluginResult
@@ -20,17 +21,18 @@ import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * The device's owner check (device-capabilities, plugin `biometrics`), asked by a confirmation sheet
- * whose declaration sets `confirmation.authenticate`: the system's biometric prompt, with the device's
+ * whose declaration sets `confirmation.authenticate`, or by a screen (`device.authenticate`,
+ * base-reach): the system's biometric prompt, with the device's
  * PIN, pattern or password as the fallback (`BIOMETRIC_STRONG or DEVICE_CREDENTIAL` from Android 11,
  * `BIOMETRIC_WEAK or DEVICE_CREDENTIAL` before, where the strong pairing is not allowed). The sheet's
- * title is the prompt's title. [activity] is the one on screen, which must be a `FragmentActivity`
+ * title, or the event's `reason`, is the prompt's title. [activity] is the one on screen, which must be a `FragmentActivity`
  * (androidx.biometric's requirement). Its only permission is `USE_BIOMETRIC`.
  */
 class BiometricsPlugin internal constructor(private val system: Current<OwnerCheck>) : DevicePlugin {
     constructor(activity: () -> FragmentActivity?) : this(system = { activity()?.let(::SystemOwnerCheck) })
 
     override suspend fun run(request: PluginRequest): PluginResult {
-        if (request.event != PluginRequest.AUTHENTICATE) return PluginResult(PluginStatus.UNAVAILABLE)
+        if (request.event != PluginRequest.AUTHENTICATE && request.event != DeviceEvents.AUTHENTICATE) return PluginResult(PluginStatus.UNAVAILABLE)
         val reason = (request.context["reason"] as? JsonPrimitive)?.content.orEmpty()
         val check = system.get() ?: return PluginResult(PluginStatus.UNAVAILABLE)
         availability(check.canAuthenticate())?.let { return PluginResult(it) }

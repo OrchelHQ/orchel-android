@@ -6,6 +6,7 @@ import com.orchel.core.diagnostics.DevelopmentCheckpoints
 import com.orchel.core.diagnostics.DevelopmentStage
 import com.orchel.core.diagnostics.DiagnosticsSink
 import com.orchel.core.diagnostics.NoopDiagnostics
+import com.orchel.core.files.FileProblem
 import com.orchel.core.profile.BaseProfile
 import com.orchel.core.protocol.ActionAnswer
 import com.orchel.core.protocol.ActionConfirmRequest
@@ -123,10 +124,12 @@ class PendingInvocation internal constructor(
     internal val approval: PendingApproval? = null,
     /** What the host does once the trust zone took this invocation's undo; the undo's [onSucceeded]. */
     internal val onUndone: (() -> Unit)? = null,
+    /** What the host does when the load it names is gone, instead of failing: see [ActionQueue.invoke]. */
+    internal val onLoadGone: (() -> Unit)? = null,
 ) {
     enum class Kind { INVOKE, UNDO, PREPARE, CONFIRM }
 
-    internal fun sent() = PendingInvocation(id, action, kind, key, loadId, position, session, item, target, inFlight = true, arguments, onSucceeded, approval, onUndone)
+    internal fun sent() = PendingInvocation(id, action, kind, key, loadId, position, session, item, target, inFlight = true, arguments, onSucceeded, approval, onUndone, onLoadGone)
 
     override fun toString(): String = "PendingInvocation(id=$id, kind=$kind, inFlight=$inFlight)"
 }
@@ -143,6 +146,7 @@ internal class PendingApproval(
     val position: Int?,
     val arguments: Map<String, JsonPrimitive>?,
     val onSucceeded: () -> Unit,
+    val onLoadGone: (() -> Unit)? = null,
 ) {
     var ticket: String? = null
     var key: String? = null
@@ -230,6 +234,10 @@ data class ActionNotice(val kind: Kind, val seq: Long, val copy: String? = null)
         UNDO_UNAVAILABLE,
         /** Any other refusal, or a second failure: the change was not made. */
         NOT_MADE,
+        /** The files of a press did not go, and nothing was asked (app-files). What was picked is still there. */
+        NOT_SENT,
+        /** [NOT_SENT], for want of a connection: the same press goes on where it stopped. */
+        NOT_SENT_CONNECTION,
         /** The service no longer knows the session; the host signs out. */
         SESSION_LOST,
         /** A required argument is empty; nothing was sent. */
@@ -241,6 +249,14 @@ data class ActionNotice(val kind: Kind, val seq: Long, val copy: String? = null)
 
 /** The values the trust zone last gave, with their revision. */
 data class ConfirmedValues(val revision: Long, val values: Map<String, JsonPrimitive>)
+
+/**
+ * An action the person pressed whose files are on their way first (app-files): nothing of it is asked of
+ * the trust zone yet, and its effects show only once it is. [id] is the invocation's from the press on.
+ */
+class SendingAction internal constructor(val id: Long, val action: DeclaredAction) {
+    override fun toString(): String = "SendingAction(id=$id)"
+}
 
 /**
  * What every surface shows of the session's server-written values and of its loads: the trust zone's
@@ -257,6 +273,8 @@ data class ActionView(
     val notice: ActionNotice? = null,
     /** The consequential action in progress; one at a time. */
     val approval: Approval? = null,
+    /** The actions whose files are being sent, or whose screen is loading again for them, oldest first. */
+    val sending: List<SendingAction> = emptyList(),
 ) {
     /** Nothing waits on the load an action named: nothing is queued or in flight, and no approval is open. */
     val idle: Boolean get() = pending.isEmpty() && approval == null
@@ -335,6 +353,11 @@ class ActionQueue(
      * field the action's effects read, a required argument is empty (a notice says so), or a
      * consequential action is already in progress. [onSucceeded] runs once the trust zone took it, and
      * [onUndone] once it took its undo; an undo cancelled while still queued sends nothing and runs neither.
+     *
+     * [sending] is the id [startSending] gave an action whose files went first: the invocation takes its
+     * place and its id, or nothing happens when it was [stopSending]. With [onLoadGone], a trust zone that
+     * no longer knows [loadId] (`HANDLE_INVALID`) is not a failure yet: what the action did is taken back,
+     * it is among [ActionView.sending] again, and [onLoadGone] decides.
      */
     fun invoke(
         action: DeclaredAction,
@@ -343,30 +366,26 @@ class ActionQueue(
         item: JsonObject? = null,
         arguments: Map<String, JsonPrimitive> = emptyMap(),
         onUndone: () -> Unit = {},
+        sending: Long? = null,
+        onLoadGone: (() -> Unit)? = null,
         onSucceeded: () -> Unit = {},
     ): Long? {
         val id = lock.withLock {
-            val v = _view.value
+            if (sending != null && _view.value.sending.none { it.id == sending }) return null
+            if (!startable(action, loadId, position, arguments, sending)) return null
+            val v = _view.value.let { held -> held.copy(sending = held.sending.filterNot { it.id == sending }) }
             val own = action.list?.let { v.overlays[LoadList(loadId, it)] }
-            if (position != null && own != null && position in own.hidden) return null
-            if (action.effect == BaseProfile.Effect.CONSEQUENTIAL && approval != null) return null
-            if (!ActionArguments.complete(action, arguments)) {
-                publish(v.copy(notice = ActionNotice(ActionNotice.Kind.INCOMPLETE, ++noticeSeq, action.incomplete)))
-                (diagnostics as? DevelopmentCheckpoints)?.checkpoint(DevelopmentStage.ACTION_REJECTED, ARGUMENT_REQUIRED, loadId, action.name)
-                diagnostics.emit(AppEvent.ACTION_REFUSED, code = ARGUMENT_REQUIRED)
-                return null
-            }
             val body = arguments.takeIf { it.isNotEmpty() }
             if (action.effect == BaseProfile.Effect.CONSEQUENTIAL) {
                 val confirmation = action.confirmation ?: return null
-                val started = PendingApproval(action, confirmation, loadId, position, body, onSucceeded)
+                val started = PendingApproval(action, confirmation, loadId, position, body, onSucceeded, onLoadGone)
                 approval = started
-                val prepare = prepareOf(started)
+                val prepare = prepareOf(started, sending ?: nextId++)
                 publish(v.copy(pending = v.pending + prepare, approval = Approval.Preparing(action.name)))
                 prepare.id
             } else {
                 val resolved = resolve(action, v, own, position, item) ?: return null
-                val op = PendingInvocation(nextId++, action, PendingInvocation.Kind.INVOKE, mintKey(), loadId, position, resolved.first, resolved.second, arguments = body, onSucceeded = onSucceeded, onUndone = onUndone)
+                val op = PendingInvocation(sending ?: nextId++, action, PendingInvocation.Kind.INVOKE, mintKey(), loadId, position, resolved.first, resolved.second, arguments = body, onSucceeded = onSucceeded, onUndone = onUndone, onLoadGone = onLoadGone)
                 offered?.let { previous -> if (v.pending.none { it.target == previous.id }) operations.remove(previous.id) }
                 offered = op.takeIf { action.undo }
                 publish(v.copy(pending = v.pending + op, overlays = v.overlays.with(op), offer = action.applied?.takeIf { action.undo }?.let { UndoOffer(op.id, it) }))
@@ -375,6 +394,42 @@ class ActionQueue(
         }
         kick()
         return id
+    }
+
+    /**
+     * The person pressed [action], whose files go first (app-files): it is among [ActionView.sending] from
+     * now until [invoke] or [stopSending] is given the id this answers. Null when nothing happens, for the
+     * reasons [invoke] has, so no file is sent for an action that could not follow it.
+     */
+    fun startSending(action: DeclaredAction, loadId: String, position: Int?, arguments: Map<String, JsonPrimitive>): Long? = lock.withLock {
+        if (!startable(action, loadId, position, arguments, null)) return null
+        val v = _view.value
+        val started = SendingAction(nextId++, action)
+        publish(v.copy(sending = v.sending + started))
+        started.id
+    }
+
+    /** The action [id] does not follow its files; with [code] a notice says so, as [notSent] does. */
+    fun stopSending(id: Long, code: String? = null) = lock.withLock {
+        val v = _view.value
+        val stopped = v.sending.firstOrNull { it.id == id } ?: return@withLock
+        publish(v.copy(sending = v.sending - stopped))
+        if (code != null) notSent(stopped.action, code)
+    }
+
+    /** Under [lock]: whether [action] may start now, or go on as [sending]; a notice says when a required argument is empty. */
+    private fun startable(action: DeclaredAction, loadId: String, position: Int?, arguments: Map<String, JsonPrimitive>, sending: Long?): Boolean {
+        val v = _view.value
+        val own = action.list?.let { v.overlays[LoadList(loadId, it)] }
+        if (position != null && own != null && position in own.hidden) return false
+        if (action.effect == BaseProfile.Effect.CONSEQUENTIAL) {
+            if (approval != null || v.sending.any { it.id != sending && it.action.effect == BaseProfile.Effect.CONSEQUENTIAL }) return false
+        }
+        if (ActionArguments.complete(action, arguments)) return true
+        publish(v.copy(notice = ActionNotice(ActionNotice.Kind.INCOMPLETE, ++noticeSeq, action.incomplete)))
+        (diagnostics as? DevelopmentCheckpoints)?.checkpoint(DevelopmentStage.ACTION_REJECTED, ARGUMENT_REQUIRED, loadId, action.name)
+        diagnostics.emit(AppEvent.ACTION_REFUSED, code = ARGUMENT_REQUIRED)
+        return false
     }
 
     /**
@@ -440,9 +495,9 @@ class ActionQueue(
         kick()
     }
 
-    private fun prepareOf(started: PendingApproval) = PendingInvocation(
-        nextId++, started.action, PendingInvocation.Kind.PREPARE, "", started.loadId, started.position, emptyList(), emptyList(),
-        arguments = started.arguments, approval = started,
+    private fun prepareOf(started: PendingApproval, id: Long = nextId++) = PendingInvocation(
+        id, started.action, PendingInvocation.Kind.PREPARE, "", started.loadId, started.position, emptyList(), emptyList(),
+        arguments = started.arguments, approval = started, onLoadGone = started.onLoadGone,
     )
 
     /** One key per ticket: minted the first time it is confirmed, and kept for every retry and check of it. */
@@ -513,6 +568,24 @@ class ActionQueue(
         publish(_view.value.copy(offer = null))
     }
 
+    /**
+     * [action] was not sent, for a reason found before its request (app-files: a file of it did not
+     * arrive): a notice says so, in the declaration's words for [code] when it has some. Nothing pending
+     * changes. `HANDLE_INVALID` is the one reason found after it: the screen it was pressed on is gone.
+     */
+    fun notSent(action: DeclaredAction, code: String) = lock.withLock {
+        require(REFUSAL_CODE.matches(code)) { "not a refusal code" }
+        val declared = action.refused[code]
+        val kind = when {
+            declared != null -> ActionNotice.Kind.REFUSED
+            code == FileProblem.CONNECTION_LOST.name -> ActionNotice.Kind.NOT_SENT_CONNECTION
+            code == FailureCode.HANDLE_INVALID.name -> ActionNotice.Kind.NOT_MADE
+            else -> ActionNotice.Kind.NOT_SENT
+        }
+        publish(_view.value.copy(notice = ActionNotice(kind, ++noticeSeq, declared)))
+        diagnostics.emit(AppEvent.ACTION_REFUSED, code = code)
+    }
+
     /** The host showed [notice]. */
     fun acknowledge(notice: ActionNotice) = lock.withLock {
         if (_view.value.notice == notice) publish(_view.value.copy(notice = null))
@@ -565,6 +638,7 @@ class ActionQueue(
             }
             var result = send(person, op)
             if (result is Fetched.Failed && result.code in RETRIED) result = send(person, op)
+            var again: (() -> Unit)? = null
             val code = lock.withLock {
                 if (gen != generation) return
                 when (result) {
@@ -573,8 +647,18 @@ class ActionQueue(
                         confirmed(op, result.value)
                         null
                     }
-                    is Fetched.Failed -> result.code.also { code -> failed(op, code, result.refusal) }
+                    is Fetched.Failed ->
+                        if (loadGone(op, result)) {
+                            again = op.onLoadGone
+                            null
+                        } else {
+                            result.code.also { code -> failed(op, code, result.refusal) }
+                        }
                 }
+            }
+            if (again != null) {
+                again()
+                continue
             }
             if (code == null) answered(op.onSucceeded)
             if (code != null && !code.nobody) reconcile(gen, emitReconciled = true)
@@ -599,6 +683,7 @@ class ActionQueue(
         if (result is Fetched.Failed && result.code in RETRIED) result = client.prepare(person, request)
         val started = op.approval
         var failedCode: FailureCode? = null
+        var again: (() -> Unit)? = null
         lock.withLock {
             if (gen != generation) return
             if (approval !== started || started == null) {
@@ -608,12 +693,16 @@ class ActionQueue(
             }
             when (result) {
                 is Fetched.Ok -> prepared(op, started, result.value)
-                is Fetched.Failed -> {
-                    failedCode = result.code
-                    failed(op, result.code, result.refusal)
-                }
+                is Fetched.Failed ->
+                    if (loadGone(op, result)) {
+                        again = op.onLoadGone
+                    } else {
+                        failedCode = result.code
+                        failed(op, result.code, result.refusal)
+                    }
             }
         }
+        again?.invoke()
         val code = failedCode
         if (code != null && !code.nobody) reconcile(gen, emitReconciled = true)
     }
@@ -760,6 +849,28 @@ class ActionQueue(
         )
         (diagnostics as? DevelopmentCheckpoints)?.checkpoint(DevelopmentStage.ACTION_REJECTED, named ?: code.name, op.loadId, op.action.name)
         diagnostics.emit(AppEvent.ACTION_REFUSED, code = named ?: code.name)
+    }
+
+    /**
+     * Under [lock]: whether [failure] says only that the load [op] names is gone, and the host asked to be
+     * told. Then [op] is not pending any more but waiting to be sent again, unless its undo is queued behind
+     * it: a person who took it back wants no second try.
+     */
+    private fun loadGone(op: PendingInvocation, failure: Fetched.Failed): Boolean {
+        val v = _view.value
+        if (op.onLoadGone == null || failure.code != FailureCode.HANDLE_INVALID || v.pending.any { it.target == op.id }) return false
+        if (op.approval != null && op.approval === approval) approval = null
+        if (offered?.id == op.id) offered = null
+        publish(
+            v.copy(
+                pending = v.pending.filterNot { it.id == op.id },
+                overlays = v.overlays.with(op, reversed = true),
+                offer = v.offer.takeIf { it?.id != op.id },
+                approval = v.approval.takeIf { approval != null },
+                sending = v.sending + SendingAction(op.id, op.action),
+            ),
+        )
+        return true
     }
 
     /** Under [lock]: an undo whose invocation never got an answer goes quietly; the reversal it applied goes with it. */

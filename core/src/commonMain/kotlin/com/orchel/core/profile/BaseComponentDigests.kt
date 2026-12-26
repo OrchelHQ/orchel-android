@@ -9,7 +9,7 @@ package com.orchel.core.profile
  */
 object BaseComponentDigests {
     /** The base catalog these digests are of: metadata for people, never a fit rule. */
-    const val CATALOG_ID: String = "com.orchel/base@14"
+    const val CATALOG_ID: String = "com.orchel/base@16"
 
     val components: Map<String, String> = linkedMapOf(
         "Accordion" to "sha256:9ac67fb0befd4a36c198ad2fc625c33d",

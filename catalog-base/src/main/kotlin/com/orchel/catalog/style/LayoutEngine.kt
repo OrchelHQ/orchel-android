@@ -34,10 +34,11 @@ object LayoutEngine {
     fun size(w: Float, h: Float): Long = (w.toRawBits().toLong() shl 32) or (h.toRawBits().toLong() and 0xffffffffL)
 
     private fun load() {
-        System.getProperty("orchel.layout.lib")?.takeIf { it.isNotEmpty() }?.let { return System.load(it) }
         try {
             System.loadLibrary("orchel_layout")
         } catch (onDevice: UnsatisfiedLinkError) {
+            // Only where the app has no library of its own, so on a device nothing names another.
+            System.getProperty("orchel.layout.lib")?.takeIf { it.isNotEmpty() }?.let { return System.load(it) }
             // A JVM: the library built for this machine, from the test classpath (`:catalog-testing`).
             val os = System.getProperty("os.name").lowercase().let { if ("mac" in it) "darwin" else "linux" }
             val arch = System.getProperty("os.arch").let { if (it == "amd64" || it == "x86_64") "x86_64" else "aarch64" }

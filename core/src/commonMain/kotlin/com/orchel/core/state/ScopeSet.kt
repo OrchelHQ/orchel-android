@@ -1,7 +1,6 @@
 package com.orchel.core.state
 
 import com.orchel.core.plugin.DeviceEvents
-import com.orchel.core.plugin.PluginName
 
 import com.orchel.core.protocol.A2ui
 import com.orchel.core.expr.Expressions
@@ -84,10 +83,11 @@ class ScopeSet(val version: Int, val scopes: Map<String, ScopeSchema>) {
 
         /**
          * The scopes of a profile as one set, or null when they do not form one: every scope at
-         * [version], one flow, one session and one app scope, and one scope per surface.
+         * [version], one flow, one session and one app scope, and one scope per surface. [lacking] as
+         * [ScopeSchema.parse] takes it.
          */
-        fun of(version: Int, raw: Collection<JsonObject>): ScopeSet? {
-            val parsed = raw.map { ScopeSchema.parse(it) ?: return null }
+        fun of(version: Int, raw: Collection<JsonObject>, lacking: Set<String> = emptySet()): ScopeSet? {
+            val parsed = raw.map { ScopeSchema.parse(it, lacking) ?: return null }
             if (parsed.any { it.version != version }) return null
             for (kind in listOf(ScopeKind.FLOW, ScopeKind.SESSION, ScopeKind.APP)) {
                 if (parsed.count { it.kind == kind } != 1) return null
@@ -181,6 +181,12 @@ object StateRules {
             val writable = (!mounted || path.startsWith("$FLOW_MOUNT/")) && Writer.USER in writers && writers.all { it == Writer.USER || it == Writer.SDK }
             if (!writable || scopes.isComputed(surfaceId, path)) return Finding.STATE_WRITER
         }
+        // What a local action copies lands where it may be: never in a leaf of a lower class than what it reads.
+        for (bound in boundPaths(components)) {
+            val target = scopes.lookup(surfaceId, bound.copiedTo ?: continue).node
+            val read = if (bound.path.startsWith("/")) bound.path else "${bound.list}/*/${bound.path}"
+            if (!StatePaths.mayHold(target, listOf(scopes.lookup(surfaceId, read).node))) return Finding.COMPUTED_CLASS
+        }
         for (path in dataPaths) {
             val (node, mounted) = scopes.lookup(surfaceId, path)
             if (node == null) return Finding.STATE_UNDECLARED
@@ -200,8 +206,7 @@ object StateRules {
      * renderer resolves from the app's file store and never fetches.
      */
     private fun isDevicePhoto(destination: String, surface: JsonObject?, path: String): Boolean =
-        destination == "Image.url" && path.substringAfterLast('/') == "file" &&
-            DeviceEvents.writerPlugin(surface, path) in setOf(PluginName.CAMERA, PluginName.PHOTOS)
+        destination == "Image.url" && DeviceEvents.isPhotoFile(surface, path)
 
     /**
      * catalog-gaps: a leaf binding (options from data, a calendar's dates) reads an absolute, declared
@@ -280,6 +285,8 @@ object StateRules {
          * list or an object, the item field's (a Menu item's `selected`, held to a boolean).
          */
         val rule: BaseProfile.PropertyRule? = null,
+        /** The path a local action writes the value read here to, itself or as part of an expression; null for every other read. */
+        val copiedTo: String? = null,
     ) {
         val property: String get() = destination.substringAfter('.')
     }
@@ -296,7 +303,7 @@ object StateRules {
             for (ref in CatalogRefs.refs(component)) stack.add(ref.id to (ref.listPath?.let { StatePaths.listUnder(it, within) } ?: within))
         }
         return buildList {
-            fun collect(value: JsonElement, destination: String, within: String?, inCall: Boolean = false, displayed: Boolean = false, single: Boolean = false, rule: BaseProfile.PropertyRule? = null) {
+            fun collect(value: JsonElement, destination: String, within: String?, inCall: Boolean = false, displayed: Boolean = false, single: Boolean = false, rule: BaseProfile.PropertyRule? = null, copiedTo: String? = null) {
                 when (value) {
                     is JsonObject -> if (Expressions.isCall(value)) {
                         // Inside `filter`, `sort` and `some`, a relative path reads an item of the list argument.
@@ -304,19 +311,20 @@ object StateRules {
                         val items = listBase(args["list"], within)
                         for ((key, arg) in args) {
                             val reader = A2ui.callName(value) in Expressions.itemReaders && key in Expressions.itemArguments
-                            collect(arg, destination, if (reader) items else within, inCall = true, rule = rule)
+                            val target = copiedTo ?: LocalActions.path(value).takeIf { key == "value" && A2ui.callName(value) in LocalActions.names }
+                            collect(arg, destination, if (reader) items else within, inCall = true, rule = rule, copiedTo = target)
                         }
                     } else {
                         val path = A2ui.path(value)
                         val leafKeys = BaseProfile.leafBindings[destination]
                         val leafPath = (value[A2ui.PATH] as? JsonPrimitive)?.takeIf { leafKeys != null && value.keys == leafKeys + A2ui.PATH && it.isString }?.content
                         when {
-                            path != null -> add(BoundPath(destination, path, within, inCall, displayed, single, rule = rule))
+                            path != null -> add(BoundPath(destination, path, within, inCall, displayed, single, rule = rule, copiedTo = copiedTo))
                             leafPath != null -> add(BoundPath(destination, leafPath, within, leaves = leafKeys.orEmpty().mapNotNull { (value[it] as? JsonPrimitive)?.content }))
-                            else -> value.values.forEach { collect(it, destination, within, inCall, displayed, single, rule) }
+                            else -> value.values.forEach { collect(it, destination, within, inCall, displayed, single, rule, copiedTo) }
                         }
                     }
-                    is JsonArray -> value.forEach { collect(it, destination, within, inCall, displayed, rule = rule) }
+                    is JsonArray -> value.forEach { collect(it, destination, within, inCall, displayed, rule = rule, copiedTo = copiedTo) }
                     else -> Unit
                 }
             }

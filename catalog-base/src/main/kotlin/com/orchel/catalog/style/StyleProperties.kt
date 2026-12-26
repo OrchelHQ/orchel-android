@@ -1,10 +1,12 @@
 package com.orchel.catalog.style
 
 import androidx.a2ui.compose.runtime.A2uiComponentProperties
+import androidx.a2ui.compose.runtime.A2uiComponentScope
 import androidx.a2ui.compose.runtime.A2uiComponentState
 import androidx.a2ui.compose.runtime.A2uiProperty
 import androidx.a2ui.compose.runtime.StaticA2uiProperty
 import androidx.a2ui.compose.ui.catalog.A2uiBasicCatalogV1
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import com.orchel.core.profile.BaseProfile
 
@@ -54,6 +56,15 @@ object StyleProperties {
     /** [properties] with `children` optional ([Children]). */
     fun optionalChildren(properties: List<A2uiProperty<*>>): List<A2uiProperty<*>> =
         properties.map { if (it.key == Children.key) Children else it }
+
+    /**
+     * Whether a part with optional [Children] can be drawn: it names none (empty-root-ready), or those
+     * it names are here. Until a part is ready its parent leaves it out, and as a screen's root it is
+     * AndroidX's loading indicator, so waiting for children that were never written is waiting for ever.
+     */
+    @Composable
+    fun A2uiComponentScope.childrenReady(properties: A2uiComponentProperties): Boolean =
+        !properties.contains(Children) || properties.bindChildReferences(Children) != null
 
     private const val STYLE = "style"
     private const val LOOK = "look"

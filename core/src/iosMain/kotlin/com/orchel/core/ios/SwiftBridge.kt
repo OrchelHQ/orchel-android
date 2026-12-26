@@ -3,6 +3,7 @@
 package com.orchel.core.ios
 
 import com.orchel.core.action.DeclaredActions
+import com.orchel.core.bundle.BundleTrust
 import com.orchel.core.bundle.BundleVerdict
 import com.orchel.core.bundle.BundleVerifier
 import com.orchel.core.bundle.ReleaseFit
@@ -16,6 +17,7 @@ import com.orchel.core.pack.PackVerdict
 import com.orchel.core.pack.RecipeResolver
 import com.orchel.core.pack.ResolvedPack
 import com.orchel.core.pack.ResolvedRecipe
+import com.orchel.core.plugin.DeviceEvents
 import com.orchel.core.profile.BaseProfile
 import com.orchel.core.profile.EnvelopeValidator
 import com.orchel.core.profile.Finding
@@ -75,7 +77,7 @@ object SwiftBridge {
      * so what is judged is what is drawn.
      */
     fun admit(envelope: CompositionEnvelope, bundle: VerifiedBundle?): Admission {
-        val drawable: (String) -> Boolean = { name -> bundle?.drawable(name) ?: (name in BaseProfile.components) }
+        val drawable: (String) -> Boolean = { name -> bundle?.drawable(name) ?: (name in BaseProfile.componentDigests) }
         val resolved = envelope.copy(messages = ReleaseFit.resolveMessages(envelope.messages, drawable))
         val verdict = EnvelopeValidator.validate(
             envelope = resolved,
@@ -91,11 +93,12 @@ object SwiftBridge {
 
     /**
      * The bundle [profile]@[version] as served ([bytes], with its DER [signature] and the [keyId]
-     * that signed it), verified as the device verifies one, under the development trust this build pins.
+     * that signed it), verified as the device verifies one under the development key alone: a render
+     * job's bundle, which the preview service signs with it. Never an app's trust (see [ShellBridge]).
      */
     fun verifyBundle(profile: String, version: Int, bytes: NSData, signature: NSData, keyId: String): BundleCheck {
         val signed = SignedBundle(BundleRef(profile, version), bytes.toByteArray(), signature.toByteArray(), keyId)
-        return when (val verdict = BundleVerifier.verify(signed, BaseProfile.advertisement())) {
+        return when (val verdict = BundleVerifier.verify(signed, BaseProfile.advertisement(), BundleTrust.development())) {
             is BundleVerdict.Accepted -> BundleCheck(verdict.bundle, null)
             is BundleVerdict.Refused -> BundleCheck(null, verdict.finding.name, verdict.detail?.rule?.name, verdict.detail?.path)
         }
@@ -115,6 +118,22 @@ object SwiftBridge {
 
     /** The one argument a sealed call hands the engine. */
     val sealedArgument: String get() = Expressions.SEALED_ARGS
+
+    /**
+     * Whether the action [event] may answer [result] (`{"status": …, "values": {…}}`), as a run of it is
+     * judged ([DeviceEvents.mayAnswer]): what the contract test of one of the app's own actions asks (native-reach).
+     */
+    fun mayAnswer(event: String, result: String): Boolean = DeviceEvents.mayAnswer(event, SwiftPlugins.result(result))
+
+    /** Why the call [function] with its arguments as written ([sealedArguments], JSON text) is refused by the static check, or null when a screen may make it. */
+    fun check(function: String, sealedArguments: String): String? {
+        val args = try {
+            json.parseToJsonElement(sealedArguments)
+        } catch (_: SerializationException) {
+            return Expressions.FUNCTION_ARGS
+        }
+        return Expressions.check(JsonObject(mapOf(A2ui.CALL to JsonPrimitive(function), "args" to args)))
+    }
 
     /**
      * The value of the call [function] with its arguments as written ([sealedArguments], the sealed

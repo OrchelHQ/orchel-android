@@ -247,11 +247,13 @@ fun CodeBoxes(
     modifier: Modifier = Modifier,
 ) {
     val full by rememberUpdatedState(onFull)
+    // A field nobody may type in is filled by something else, which is not the person's last character.
+    val open by rememberUpdatedState(enabled && !readOnly)
     LaunchedEffect(state, count) {
         snapshotFlow { state.text.length }
             .distinctUntilChanged()
             .drop(1) // a value already full when drawn is not the person filling it
-            .collect { if (it == count) full() }
+            .collect { if (it == count && open) full() }
     }
     val interactions = remember { MutableInteractionSource() }
     val focused by interactions.collectIsFocusedAsState()
@@ -261,6 +263,8 @@ fun CodeBoxes(
         enabled = enabled,
         readOnly = readOnly,
         inputTransformation = InputTransformation.maxLength(count),
+        // The text under the boxes is what is selected, copied and read out, so it is masked as they are.
+        outputTransformation = PasswordMask.takeIf { masked },
         keyboardOptions = keyboard,
         onKeyboardAction = onKeyboardAction,
         lineLimits = TextFieldLineLimits.SingleLine,

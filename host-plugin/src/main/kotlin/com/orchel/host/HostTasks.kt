@@ -102,12 +102,22 @@ abstract class PrepareBaseline : DefaultTask() {
     }
 }
 
-/** The project's release signing keys as committed (registry-signing-keys), as the asset `signing/keys.json`; nothing when the project has none. */
+/**
+ * The project's release signing keys as committed (registry-signing-keys), as the asset
+ * `signing/keys.json`. A [release] build always carries them and fails without them, naming the file:
+ * when it is missing, is not a pins document naming a key, or lists the development key, which anyone
+ * can sign with ([SigningPins]). A debug build carries the file when the project has one, and without
+ * it the SDK trusts the development key there.
+ */
 @DisableCachingByDefault(because = "Copies one file")
 abstract class PrepareSigningPins : DefaultTask() {
     @get:InputFiles
     @get:PathSensitive(PathSensitivity.NAME_ONLY)
     abstract val pins: ConfigurableFileCollection
+
+    /** Whether the variant is a release build: any build type that is not debuggable. */
+    @get:Input
+    abstract val release: Property<Boolean>
 
     @get:OutputDirectory
     abstract val outputDir: DirectoryProperty
@@ -115,7 +125,9 @@ abstract class PrepareSigningPins : DefaultTask() {
     @TaskAction
     fun prepare() {
         val out = outputDir.get().asFile.apply { deleteRecursively(); mkdirs() }
-        pins.files.firstOrNull { it.isFile }?.copyTo(out.resolve("signing/keys.json"))
+        val file = pins.files.firstOrNull { it.isFile }
+        if (release.get()) SigningPins.problem(file ?: pins.files.firstOrNull())?.let { throw GradleException(it) }
+        file?.copyTo(out.resolve("signing/keys.json"))
     }
 }
 

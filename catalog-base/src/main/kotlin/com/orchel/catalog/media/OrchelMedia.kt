@@ -6,9 +6,14 @@ import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.LocalContext
 import androidx.media3.common.AudioAttributes
@@ -32,7 +37,9 @@ import coil3.fetch.Fetcher
 import coil3.fetch.SourceFetchResult
 import coil3.request.Options
 import okio.Buffer
+import okio.Path.Companion.toOkioPath
 import okio.source
+import com.orchel.core.files.StoredFiles
 import com.orchel.core.media.MediaPolicy
 import com.orchel.core.plugin.DeviceFiles
 import java.io.File
@@ -57,9 +64,17 @@ class OrchelMedia private constructor(context: Context, val http: OrchelMediaHtt
             add(SampleFetcher.Factory(), MediaModel.Sample::class)
             add(PictureFetcher.Factory(), MediaModel.Picture::class)
             add(PictureKeyer(), MediaModel.Picture::class)
+            add(StoredFetcher.Factory(), StoredPicture::class)
+            add(StoredKeyer(), StoredPicture::class)
         }
         .diskCache(null)
         .build()
+
+    /** Every record's picture held in memory goes: whoever they were loaded for is not here any more. */
+    fun forgetStored() {
+        val memory = imageLoader.memoryCache ?: return
+        memory.keys.filter { it.key.startsWith(StoredKeyer.PREFIX) }.forEach(memory::remove)
+    }
 
     @OptIn(UnstableApi::class)
     private val mediaSources = DefaultMediaSourceFactory(DefaultDataSource.Factory(app, OkHttpDataSource.Factory(http.streams)))
@@ -152,6 +167,40 @@ private object PictureSizes {
 /** A release picture's memory-cache key: its whole hash, never its name. */
 private class PictureKeyer : coil3.key.Keyer<MediaModel.Picture> {
     override fun key(data: MediaModel.Picture, options: Options): String = "orchel-picture:${data.asset.sha256}"
+}
+
+/** The pictures a record holds (app-files), given by the shell: the local file a stored file's [open] value names, or null when it cannot be had. */
+fun interface StoredPictures {
+    suspend fun open(value: String): File?
+}
+
+/**
+ * A record's picture: the stored file [id], read at the address [value] that one load gave it. Coil keeps
+ * it in memory by its id, so the same file at a later load's address is the picture already drawn.
+ */
+private class StoredPicture(val id: String, val value: String, val pictures: StoredPictures) {
+    override fun equals(other: Any?): Boolean = other is StoredPicture && other.id == id && other.value == value && other.pictures === pictures
+    override fun hashCode(): Int = id.hashCode()
+    override fun toString(): String = "StoredPicture"
+}
+
+private class StoredFetcher(private val picture: StoredPicture, private val options: Options) : Fetcher {
+    override suspend fun fetch(): FetchResult {
+        val file = picture.pictures.open(picture.value) ?: throw java.io.IOException("stored file not held")
+        return SourceFetchResult(source = ImageSource(file.toOkioPath(), options.fileSystem), mimeType = null, dataSource = DataSource.DISK)
+    }
+
+    class Factory : Fetcher.Factory<StoredPicture> {
+        override fun create(data: StoredPicture, options: Options, imageLoader: ImageLoader): Fetcher = StoredFetcher(data, options)
+    }
+}
+
+private class StoredKeyer : coil3.key.Keyer<StoredPicture> {
+    override fun key(data: StoredPicture, options: Options): String = PREFIX + data.id
+
+    companion object {
+        const val PREFIX = "orchel-stored:"
+    }
 }
 
 /**
@@ -254,6 +303,8 @@ fun rememberMediaImage(url: String?, sources: Set<MediaSource> = MediaSource.FET
     val context = LocalContext.current
     // device-capabilities: a photo handle is drawn from the app's own file store, and only from there.
     DeviceFiles.idOf(url)?.let { id -> return rememberDeviceFile(id) }
+    // app-files: a record's file is read by the shell, for the person it is open for.
+    StoredFiles.idOf(url)?.let { id -> return rememberStoredFile(id, checkNotNull(url)) }
     val model = remember(url, sources, assets) { resolveMedia(url, assets, sources) }
     if (model == null) return MediaImage(null, null)
     val data: Any = when (model) {
@@ -280,6 +331,28 @@ private fun rememberDeviceFile(id: String): MediaImage {
     val painter = rememberAsyncImagePainter(model = File(path), imageLoader = OrchelMedia.get(context).imageLoader)
     return MediaImage(painter, painter.state.collectAsState())
 }
+
+/**
+ * The picture of a record, by its file's [id] in [LocalStoredPictures]. A new load gives the same file
+ * another address, [url]: what is drawn stays, and only a picture that failed is asked for again by it.
+ */
+@Composable
+private fun rememberStoredFile(id: String, url: String): MediaImage {
+    val pictures = LocalStoredPictures.current ?: return MediaImage(null, null)
+    val context = LocalContext.current
+    var address by remember(id, pictures) { mutableStateOf(url) }
+    val picture = StoredPicture(id, address, pictures)
+    // A painter of its own for each: given another model, Coil's painter starts loading inside this
+    // composition, and an answer from the phone's own disk may come before the composition is applied.
+    val painter = key(picture) { rememberAsyncImagePainter(model = picture, imageLoader = OrchelMedia.get(context).imageLoader) }
+    val state = painter.state.collectAsState()
+    val failed = state.value is AsyncImagePainter.State.Error
+    LaunchedEffect(url, failed) { if (failed) address = url }
+    return MediaImage(painter, state)
+}
+
+/** Where a record's pictures are read from; the shell provides its own. None draws none. */
+val LocalStoredPictures = staticCompositionLocalOf<StoredPictures?> { null }
 
 /** The app's store of the photos its device events kept (device-capabilities); the shell provides the host's. None draws no photo. */
 val LocalOrchelFiles = staticCompositionLocalOf<DeviceFiles?> { null }

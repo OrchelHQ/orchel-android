@@ -1,5 +1,6 @@
 package com.orchel.catalog.style
 
+import com.orchel.catalog.orZero
 import com.orchel.catalog.g1.ExactSize
 import com.orchel.catalog.g1.exact
 import com.orchel.catalog.g1.exactHeight
@@ -388,7 +389,7 @@ private class ChartLook(raw: Map<*, *>, reader: StyleReader, packHeight: Float) 
     val labelled = axis?.get("labels") is Map<*, *>
     val labels = reader.type(axis?.get("labels") as? Map<*, *>)
     private val grid = raw["grid"] as? Map<*, *>
-    val gridLines = (grid?.get("lines") as? Number)?.toInt() ?: 0
+    val gridLines = StyleReader.number(grid?.get("lines"))?.toInt()?.coerceAtMost(MOST_GRID_LINES) ?: 0
     val gridColor = reader.names.colour(grid?.get("color"))
     val gridThickness = StyleReader.number(grid?.get("thickness")) ?: 1f
     val gridDash = (grid?.get("dash") as? List<*>)?.mapNotNull(StyleReader::number)?.takeIf { it.size == 2 }
@@ -427,7 +428,7 @@ private class ChartGeometry(val points: List<ChartPoint>, val width: Float, val 
     fun x(i: Int): Float = (i * slot + slot / 2).let { if (rtl) width - it else it }
 
     /** The height of [value] above the foot: 0 at the foot (the least), the greatest [headroom] below the top. */
-    fun rise(value: Double): Float = ((value.coerceAtLeast(lo) - lo) / (hi - lo) * (height - headroom)).toFloat()
+    fun rise(value: Double): Float = ((value.coerceAtLeast(lo) - lo) / (hi - lo) * (height - headroom)).toFloat().orZero()
 
     fun y(value: Double): Float = height - rise(value)
 
@@ -751,3 +752,6 @@ private fun LookAxisLabels(points: List<ChartPoint>, look: ChartLook) {
 
 /** The least room between two drawn axis labels, in dp (the contract's). */
 private const val LABEL_GAP = 8
+
+/** The most lines a grid draws, the catalog's own bound (`lines`, 1 to 10). */
+private const val MOST_GRID_LINES = 10

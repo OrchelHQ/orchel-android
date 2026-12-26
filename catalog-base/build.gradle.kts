@@ -73,6 +73,8 @@ dependencies {
     api(libs.compose.ui)
     api(libs.compose.foundation)
     api(libs.compose.material3)
+    // native-reach: an own action's host hands its handler the activity on screen.
+    api(libs.androidx.activity)
 
     api(libs.a2ui.model)
     api(libs.a2ui.engine)

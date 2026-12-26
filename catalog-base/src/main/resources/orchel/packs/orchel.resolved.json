@@ -5278,7 +5278,7 @@
           }
         },
         "border": {
-          "control": "#8E8E93FF",
+          "control": "#86868BFF",
           "divider": "#E9E9EAFF",
           "soft": "#D1D1D6FF",
           "strong": "#0E0E0FFF"

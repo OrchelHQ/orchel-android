@@ -140,14 +140,21 @@ class InvocationWait internal constructor(
     val consequential: Boolean get() = declared.effect == BaseProfile.Effect.CONSEQUENTIAL
 
     /**
-     * Whether the invocation still waits: queued or in flight, or for a consequential action, its
-     * approval still open (being prepared, on the sheet, or confirming).
+     * Whether the invocation still waits: its files on their way (app-files), queued or in flight, or for
+     * a consequential action, its approval still open (being prepared, on the sheet, or confirming).
      */
     fun waiting(): Boolean {
         val now = view.value
-        return now.pending.any { it.id == id } || (consequential && now.approval?.action == declared.name)
+        return now.pending.any { it.id == id } || now.sending.any { it.id == id } || (consequential && now.approval?.action == declared.name)
     }
 }
+
+/**
+ * How far the files of a pressed action have got (app-files), in bytes over all of them: [total] is 0
+ * until they were found on the phone, and [sent] never goes back. [id] is the [InvocationWait]'s, for
+ * [FlowController.cancelSending].
+ */
+data class ActionSending(val id: Long, val action: String, val sent: Long, val total: Long)
 
 /**
  * The renderer, as the shell drives it: what a platform's renderer implements so the [FlowController]

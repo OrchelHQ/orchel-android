@@ -39,6 +39,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -121,11 +122,11 @@ private val Playback.ready: Boolean get() = status != Playback.Status.LOADING &&
  * inactive and active parts, cut `track.gap` round the thumb, the thumb's centre travelling from half
  * its width in from each end) and the time (`0:42 / 2:15`), `gap` apart and centred down the row
  * (least height, padding, fill, radius, edge, shadow); while nothing can play yet the row at `disabled`'s
- * opacity, nothing else faded. The button plays, pauses or plays again; the track is the pack's seek
- * (tap or drag to a place, adjust it, step 10 seconds by accessibility actions).
+ * opacity, nothing else faded. The button plays, pauses or plays again, named with the media's
+ * [description]; the track is the pack's seek (tap or drag to a place, adjust it, step 10 seconds by accessibility actions).
  */
 @Composable
-private fun LookControls(playback: Playback, look: ControlsLook, modifier: Modifier) {
+private fun LookControls(playback: Playback, look: ControlsLook, description: String?, modifier: Modifier) {
     val alpha = if (playback.ready) 1f else look.disabledOpacity ?: LocalOrchelTokens.current.opacity.disabled
     val (glyph, name) = when (playback.face) {
         Playback.Status.PLAYING -> (look.button.pause ?: iconRole("pause")) to playback.action
@@ -142,7 +143,7 @@ private fun LookControls(playback: Playback, look: ControlsLook, modifier: Modif
         horizontalArrangement = Arrangement.spacedBy(box.gap.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        LookSquareButton(look.button, glyph, name, playback.enabled, playback::toggle, MediaLookParts.BUTTON, "button")
+        LookSquareButton(look.button, glyph, G4Strings.media(name, description), playback.enabled, playback::toggle, MediaLookParts.BUTTON, "button")
         LookScrubber(playback, look.scrubber, Modifier.weight(1f))
         StyledWords(
             "${G4Strings.time(playback.positionMs)} / ${G4Strings.time(playback.durationMs)}",
@@ -153,11 +154,11 @@ private fun LookControls(playback: Playback, look: ControlsLook, modifier: Modif
     }
 }
 
-/** A square button: its box round [glyph] in the icon's style; [part] to the render map. */
+/** A square button: its box round [glyph] in the icon's style; [part] to the render map; [touchOnly], a screen reader is not given it. */
 @Composable
-private fun LookSquareButton(button: SquareButton, glyph: String, name: String, enabled: Boolean, onClick: () -> Unit, tag: String, part: String) {
+private fun LookSquareButton(button: SquareButton, glyph: String, name: String, enabled: Boolean, onClick: () -> Unit, tag: String, part: String, touchOnly: Boolean = false) {
     val ink = button.icon.color ?: LocalOrchelContentColor.current
-    LookedButtonFrame(button.face, enabled, onClick, Modifier.testTag(tag).semantics { contentDescription = name }, part = part) {
+    LookedButtonFrame(button.face, enabled, onClick, Modifier.testTag(tag).semantics { if (touchOnly) hideFromAccessibility() else contentDescription = name }, part = part) {
         AutoLayout(StackAxis.STACK, button.box.copy(fill = null, border = null, shadow = null, radius = Corners.ZERO)) {
             LookGlyph(glyph, button.icon.size, ink, Modifier.inkLook(null, ink))
         }
@@ -283,7 +284,9 @@ internal fun LookVideo(model: VideoModel, raw: Map<*, *>, modifier: Modifier) {
             }
             if (before && look.play != null) {
                 val button = look.play
-                LookSquareButton(button, button.glyph ?: look.controls.button.play ?: iconRole("play"), G4Strings.PLAY, playback.enabled, playback::toggle, MediaLookParts.PLAY, "play")
+                // A larger target for the controls' own button, which a screen reader is given: read here too it
+                // was a second "Play" beside it, doing the same (a11y-audits).
+                LookSquareButton(button, button.glyph ?: look.controls.button.play ?: iconRole("play"), G4Strings.PLAY, playback.enabled, playback::toggle, MediaLookParts.PLAY, "play", touchOnly = true)
             }
             if (failed) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -291,12 +294,12 @@ internal fun LookVideo(model: VideoModel, raw: Map<*, *>, modifier: Modifier) {
                     StyledWords(G4Strings.MEDIA_UNAVAILABLE, look.unavailableText)
                 }
             }
-            if (look.over) LookControls(playback, look.controls, Modifier.align(Alignment.BottomCenter))
+            if (look.over) LookControls(playback, look.controls, model.description, Modifier.align(Alignment.BottomCenter))
             EdgeOver(look.surface)
             // Where no line draws the state, it is said from inside the frame: no row (and no gap) of its own.
             if (!look.captioned) SpokenStatus(status)
         }
-        if (!look.over) LookControls(playback, look.controls, Modifier)
+        if (!look.over) LookControls(playback, look.controls, model.description, Modifier)
         if (look.captioned) {
             Row(Modifier.fillRoom(), horizontalArrangement = Arrangement.spacedBy(look.captionGap.dp), verticalAlignment = Alignment.CenterVertically) {
                 StyledWords(model.description.orEmpty(), look.caption, Modifier.weight(1f).testTag(MediaLookParts.CAPTION).inkLook("caption", look.caption.color))
@@ -360,7 +363,7 @@ internal fun LookAudioPlayer(model: AudioModel, raw: Map<*, *>, modifier: Modifi
         } else {
             SpokenStatus(status)
         }
-        LookControls(playback, look.controls, Modifier)
+        LookControls(playback, look.controls, model.description, Modifier)
     }
 }
 

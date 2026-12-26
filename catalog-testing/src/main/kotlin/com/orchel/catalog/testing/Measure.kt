@@ -79,6 +79,19 @@ class ScreenMeasure(private val screen: Bitmap) {
         return Measurement("control boundary: $label", boundary, background, Wcag.ratio(boundary, background), 3.0)
     }
 
+    /**
+     * A text field's boundary, read at its foot: an outlined field's lower edge, and the one rule an
+     * underlined field has. The strip crosses the foot at the field's middle, against the ground under it.
+     */
+    fun field(node: SemanticsNode, label: String, density: Float): Measurement {
+        val r = clampRect(node)
+        val x = (r.left + r.right) / 2
+        val strip = (4 * density).roundToInt()
+        val background = opaque(screen.getPixel(x, (r.bottom + (2 * density).roundToInt()).coerceAtMost(screen.height - 1)))
+        val boundary = ((r.bottom - strip).coerceAtLeast(r.top) until r.bottom).map { opaque(screen.getPixel(x, it)) }.maxBy { Wcag.ratio(it, background) }
+        return Measurement("field boundary: $label", boundary, background, Wcag.ratio(boundary, background), 3.0)
+    }
+
     /** WCAG large text: at least 18 pt (24 px) regular or 14 pt (18.66 px) bold; else 4.5:1. */
     private fun textMinimum(node: SemanticsNode, fontScale: Float): Double {
         val results = mutableListOf<TextLayoutResult>()

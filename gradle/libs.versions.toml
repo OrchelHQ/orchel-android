@@ -44,6 +44,12 @@ mavenPublish = "0.37.0"
 # Play's in-app update (store-release), in `shell` alone: the immediate flow when the installed version is
 # below the environment's minimum. The newest on Google Maven (2.1.0, 22 May 2023); read 5 Dec 2026.
 playAppUpdate = "2.1.0"
+# Google's code scanner (base-reach), in `capabilities-scanner` alone: Play services' own scan screen, so
+# no camera permission. The newest on Google Maven (16.1.0, 1 Aug 2023); read 23 Dec 2026.
+playCodeScanner = "16.1.0"
+# Play's in-app review (base-reach), in `capabilities-review` alone. The newest on Google Maven (2.0.2,
+# 18 Oct 2024); read 23 Dec 2026.
+playReview = "2.0.2"
 
 [libraries]
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "kotlinxSerialization" }
@@ -94,6 +100,8 @@ roborazzi = { group = "io.github.takahirom.roborazzi", name = "roborazzi", versi
 roborazzi-compose = { group = "io.github.takahirom.roborazzi", name = "roborazzi-compose", version.ref = "roborazzi" }
 roborazzi-junit-rule = { group = "io.github.takahirom.roborazzi", name = "roborazzi-junit-rule", version.ref = "roborazzi" }
 play-app-update = { group = "com.google.android.play", name = "app-update", version.ref = "playAppUpdate" }
+play-code-scanner = { group = "com.google.android.gms", name = "play-services-code-scanner", version.ref = "playCodeScanner" }
+play-review = { group = "com.google.android.play", name = "review", version.ref = "playReview" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

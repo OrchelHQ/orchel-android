@@ -62,6 +62,9 @@ sealed interface Fetched<out T> {
  * credential the transport takes from the app's [com.orchel.core.account.PeopleSource].
  */
 interface AppBackend : ActionClient {
+    /** How files go to it and come from it (app-files); null for a backend that takes and serves none. */
+    val files: FileClient? get() = null
+
     /**
      * `POST /v1/surfaces/{surface}:load`: runs the surface's reads once and answers the values of the
      * fields asked with the id of the load, which handles and actions name.
@@ -113,7 +116,7 @@ class SignedIndex(
 )
 
 /**
- * An environment's signed channel (`orchel.channel/1`; release-channel) as the Registry served it: the
+ * An environment's signed channel (`orchel.channel/2`; release-channel) as the Registry served it: the
  * exact bytes, their signature and the id of the key that made it, as a [SignedIndex] is. Verified
  * before anything is parsed.
  */
@@ -123,6 +126,13 @@ class SignedChannel(val bytes: ByteArray, val signature: ByteArray, val keyId: S
 interface BundleClient {
     /** The environment this build follows (`development`, `staging` or `production`): the one the host names, fixed for the process. */
     val environment: String
+
+    /**
+     * The key this build shows the Registry with every channel and index it reads (`Orchel-Read-Key`;
+     * release-trust): what is not in production is served to its own builds alone. Given once, by the
+     * manager, from the build's pins; a client with no Registry has no use for it.
+     */
+    fun readWith(key: String) = Unit
 
     /** `GET /v1/channels/{environment}/{profile}`: the signed channel of [environment], at most one download. */
     suspend fun fetchChannel(profile: String): Fetched<SignedChannel>

@@ -28,7 +28,11 @@ abstract class OrchelHostExtension {
      */
     abstract val shipsBaseline: Property<Boolean>
 
-    /** The project's release signing keys, as committed (assets `signing/keys.json` when the file exists): by default `signing/keys.json` in the app's repository. */
+    /**
+     * The project's release signing keys, as committed (the asset `signing/keys.json`): by default
+     * `signing/keys.json` in the app's repository. A release build (a build type that is not debuggable)
+     * fails without the file, or when it lists the development key; a debug build carries it when it exists.
+     */
     abstract val signingPins: RegularFileProperty
 
     /**

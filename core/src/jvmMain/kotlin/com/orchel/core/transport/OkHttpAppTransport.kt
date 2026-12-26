@@ -25,8 +25,10 @@ import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okio.Buffer
+import okio.BufferedSink
 
 /**
  * The app's one way out (device-composes): the core's one set of request rules ([HttpAppTransport],
@@ -45,7 +47,7 @@ import okio.Buffer
  */
 class OkHttpAppTransport private constructor(
     private val transport: HttpAppTransport,
-) : AppBackend by transport, BundleClient by transport {
+) : AppBackend by transport, FileClient by transport, BundleClient by transport {
 
     internal constructor(
         origin: String?,
@@ -118,7 +120,7 @@ internal fun HttpUrl.origin(): String = "$scheme://${if (':' in host) "[$host]" 
 
 /**
  * OkHttp as the core's raw HTTP stack ([HttpExchange]): the call as built, held to its deadline (the
- * call timeout), the body read up to [HttpCall.readLimit] and no further, a refused destination as
+ * call timeout), the body read up to [HttpCall.readLimit] and no further or saved to its file, a refused destination as
  * `EGRESS_BLOCKED`, a deadline as `DEADLINE` and any other I/O failure as `NETWORK`. Cancelling the
  * calling coroutine cancels the call.
  */
@@ -130,26 +132,48 @@ internal class OkHttpExchange(private val client: OkHttpClient) : HttpExchange {
             .apply {
                 for ((name, value) in call.headers) if (!name.equals(CONTENT_TYPE, ignoreCase = true)) header(name, value)
                 // Bytes, not a string: OkHttp would add a charset to the declared type.
-                method(call.method, call.body?.toRequestBody(contentType?.toMediaType()))
+                val body = call.body?.toRequestBody(contentType?.toMediaType())
+                method(call.method, call.onSent?.let { told -> body?.let { CountedBody(it, call.body, told) } } ?: body)
             }
             .build()
-        val okCall = client.newBuilder().callTimeout(call.deadlineMs, TimeUnit.MILLISECONDS).build().newCall(request)
+        val okCall = client.newBuilder().callTimeout(call.deadlineMs, TimeUnit.MILLISECONDS)
+            .apply { call.idleMs?.let { readTimeout(it, TimeUnit.MILLISECONDS).writeTimeout(it, TimeUnit.MILLISECONDS) } }
+            .build().newCall(request)
         // The blocking call on an I/O thread; a cancelled caller cancels it, which ends the wait at once.
         return suspendCancellableCoroutine { continuation ->
             continuation.invokeOnCancellation { okCall.cancel() }
-            BLOCKING.execute { continuation.resume(made(okCall, call.readLimit)) }
+            BLOCKING.execute {
+                val outcome = made(okCall, call)
+                // Nobody waits for it any more: what was written of it goes.
+                if (!continuation.isActive) call.save?.file?.delete()
+                continuation.resume(outcome)
+            }
         }
     }
 
-    private fun made(okCall: okhttp3.Call, readLimit: Int): HttpOutcome = try {
+    private fun made(okCall: okhttp3.Call, call: HttpCall): HttpOutcome = try {
         okCall.execute().use { response ->
             val source = response.body.source()
+            val headers = response.headers.names().associate { it.lowercase() to response.headers[it].orEmpty() }
+            call.save?.takeIf { response.code == 200 }?.let { save ->
+                save.file.outputStream().use { out ->
+                    val chunk = ByteArray(CHUNK_BYTES)
+                    var left = save.most + 1
+                    while (left > 0) {
+                        val read = source.read(chunk, 0, minOf(chunk.size.toLong(), left).toInt())
+                        if (read == -1) break
+                        out.write(chunk, 0, read)
+                        left -= read
+                    }
+                }
+                return@use HttpOutcome.Answered(response.code, headers, ByteArray(0))
+            }
+            val readLimit = call.readLimit
             val buffer = Buffer()
             // At most the limit: one over the bound shows an oversized body without buffering it all.
             while (buffer.size < readLimit) {
                 if (source.read(buffer, minOf(8_192L, readLimit - buffer.size)) == -1L) break
             }
-            val headers = response.headers.names().associate { it.lowercase() to response.headers[it].orEmpty() }
             HttpOutcome.Answered(response.code, headers, buffer.readByteArray())
         }
     } catch (_: EgressBlockedException) {
@@ -162,7 +186,24 @@ internal class OkHttpExchange(private val client: OkHttpClient) : HttpExchange {
 
     private companion object {
         const val CONTENT_TYPE = "Content-Type"
+        const val CHUNK_BYTES = 65_536
         val BLOCKING = Dispatchers.IO.asExecutor()
+    }
+
+    /** [bytes] in chunks, telling [told] how many have gone; a body OkHttp sends again counts from the start. */
+    private class CountedBody(private val inner: RequestBody, private val bytes: ByteArray, private val told: (Long) -> Unit) : RequestBody() {
+        override fun contentType() = inner.contentType()
+        override fun contentLength() = bytes.size.toLong()
+
+        override fun writeTo(sink: BufferedSink) {
+            var at = 0
+            while (at < bytes.size) {
+                val size = minOf(CHUNK_BYTES, bytes.size - at)
+                sink.write(bytes, at, size)
+                at += size
+                told(at.toLong())
+            }
+        }
     }
 }
 

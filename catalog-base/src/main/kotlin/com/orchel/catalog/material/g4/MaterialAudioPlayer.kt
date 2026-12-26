@@ -42,7 +42,7 @@ internal object MaterialAudioPlayer : AudioPlayerComponent() {
                     Text(model.description ?: "Audio", Modifier.weight(1f), style = title.type, color = title.content)
                     Text(G4Strings.status(model.playback.shown), Modifier.politeStatus(), style = status.type, color = status.content)
                 }
-                MaterialMediaControls(model.playback, recipe)
+                MaterialMediaControls(model.playback, recipe, model.description)
             }
         }
     }

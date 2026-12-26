@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- base-reach: no permission. The dialler, the mail, the messages and the maps app do the work, and the
+     person finishes it there. No <queries>: an intent is started, never looked up first, and Android 11
+     asks for none for that. -->
+<manifest />

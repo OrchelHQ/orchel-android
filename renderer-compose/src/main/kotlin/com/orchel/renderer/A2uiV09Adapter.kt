@@ -4,6 +4,7 @@ import androidx.a2ui.model.protocol.A2uiUpdateDataModelMessage
 import com.orchel.core.expr.Expressions
 import com.orchel.core.expr.toPlain
 import com.orchel.core.profile.BaseProfile
+import com.orchel.core.profile.BaseProfile.PropertyRule
 import com.orchel.core.protocol.A2ui
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -28,7 +29,8 @@ import kotlinx.serialization.json.doubleOrNull
  * - a binding `{"@path": p}` becomes `{"path": p}`, and an options binding (catalog-gaps)
  *   `{"@path": p, "label": l, "value": v}` becomes `{"items": {"path": p}, "label": l, "value": v}`;
  * - a call `{"@call": n, "args": {…}}` becomes `{"call": n, "args": {…}, "returnType": t}`, with `t`
- *   the catalog's `returnType` for `n` ([BaseProfile.functionReturnTypes]);
+ *   what the property it stands in asks for, else the catalog's `returnType` for `n`
+ *   ([BaseProfile.functionReturnTypes]); `n` is its typed name ([Expressions.typedName]) where the two differ;
  * - a component's `@accessibility` and `@checks` become `accessibility` and `checks`, its `@metadata`
  *   is dropped, and a `@catalogId` equal to the surface's is dropped;
  * - an `updateDataModel` whose `value` is null (1.0's delete) omits `value` (v0.9's delete).
@@ -78,6 +80,7 @@ internal object A2uiV09Adapter {
 
     private fun component(component: JsonObject, catalogId: String): JsonObject = JsonObject(
         buildMap {
+            val rules = (component["component"] as? JsonPrimitive)?.content?.let(BaseProfile.components::get)?.properties.orEmpty()
             for ((key, value) in component) {
                 when (key) {
                     A2ui.ACCESSIBILITY -> put("accessibility", value(value))
@@ -86,7 +89,7 @@ internal object A2uiV09Adapter {
                     A2ui.CATALOG_ID -> require(value == JsonPrimitive(catalogId)) { "a2ui-1-0: a component in another catalog has no v0.9 form" }
                     else -> {
                         require(!key.startsWith("@")) { "a2ui-1-0: no v0.9 form for component key $key" }
-                        put(key, value(value))
+                        put(key, value(value, rules[key]))
                     }
                 }
             }
@@ -95,10 +98,11 @@ internal object A2uiV09Adapter {
 
     /**
      * A dynamic value, at any depth: bindings and calls converted, anything else kept with its contents
-     * converted, except a local action's (`functionCall`) arguments, kept as written.
+     * converted, except a local action's (`functionCall`) arguments, kept as written. [rule] is the
+     * catalog's rule for the property the value stands in, where it has one: it says what a call there answers.
      */
-    fun value(value: JsonElement): JsonElement = when (value) {
-        is JsonArray -> JsonArray(value.map(::value))
+    fun value(value: JsonElement, rule: PropertyRule? = null): JsonElement = when (value) {
+        is JsonArray -> JsonArray(value.map { value(it, rule) })
         is JsonObject -> when {
             A2ui.PATH in value && value.size > 1 && (value.keys - A2ui.PATH).all { it in BaseProfile.leafBindingKeys } -> JsonObject(
                 // catalog-gaps: a leaf binding (an options binding, a calendar's date list). Its list is a
@@ -109,24 +113,39 @@ internal object A2uiV09Adapter {
                 require(value.size == 1) { "a2ui-1-0: a binding carries ${value.keys}" }
                 JsonObject(mapOf("path" to value.getValue(A2ui.PATH)))
             }
-            A2ui.CALL in value -> call(value, convertArgs = true)
+            A2ui.CALL in value -> call(value, convertArgs = true, asked = askedType(rule))
             else -> JsonObject(
                 value.mapValues { (key, inner) ->
                     require(!key.startsWith("@")) { "a2ui-1-0: no v0.9 form for key $key" }
-                    if (key == "functionCall" && A2ui.isCall(inner)) call(inner as JsonObject, convertArgs = false) else value(inner)
+                    if (key == "functionCall" && A2ui.isCall(inner)) call(inner as JsonObject, convertArgs = false) else value(inner, inside(rule, key))
                 },
             )
         }
         else -> value
     }
 
-    private fun call(call: JsonObject, convertArgs: Boolean): JsonObject {
+    /** The type a call must answer where [rule] stands, or null where the catalog takes no call. */
+    private fun askedType(rule: PropertyRule?): String? = when (rule) {
+        is PropertyRule.BindableText -> "string"
+        is PropertyRule.DynamicBoolean -> "boolean"
+        else -> null
+    }
+
+    /** The rule of [key] in an object where [rule] stands: a member's own, else the same rule (a size map's entries are ordinary values). */
+    private fun inside(rule: PropertyRule?, key: String): PropertyRule? = when (rule) {
+        is PropertyRule.ObjectList -> rule.fields[key]
+        is PropertyRule.Object -> rule.fields[key]
+        else -> rule
+    }
+
+    private fun call(call: JsonObject, convertArgs: Boolean, asked: String? = null): JsonObject {
         require(call.keys.all { it == A2ui.CALL || it == "args" }) { "a2ui-1-0: a call carries ${call.keys}" }
         val name = A2ui.callName(call)
-        val returnType = returnTypeOf(call)
-        requireNotNull(returnType) { "a2ui-1-0: the catalog declares no function $name" }
-        // A function the catalog types `any`, told what it answers, goes by its typed engine name.
-        val typed = name != null && BaseProfile.functionReturnTypes[name] == ANY && returnType != ANY
+        val declared = returnTypeOf(call)
+        requireNotNull(declared) { "a2ui-1-0: the catalog declares no function $name" }
+        val returnType = asked ?: declared
+        // A function asked for another type than the catalog declares goes by its typed engine name (native-reach).
+        val typed = name != null && BaseProfile.functionReturnTypes[name] != returnType
         return JsonObject(
             buildMap {
                 put("call", JsonPrimitive(if (typed) Expressions.typedName(checkNotNull(name), returnType) else name))
@@ -140,8 +159,10 @@ internal object A2uiV09Adapter {
      * What a call answers, for v0.9's `returnType`: the catalog's own, or, for a function the catalog
      * types `any` (`if`), the one type its branches answer. v0.9 takes a call where a string, a
      * boolean or a number stands only when the call says it returns that, so an `if` typed `any` was
-     * refused on the device in a `Text.text` the gate accepts. Branches of no known type (a path) or
-     * of two types leave `any`. The arguments are read as written, sealed or not.
+     * refused on the device in a `Text.text` the gate accepts, and the whole screen with it. So where
+     * the property says what it takes ([askedType]), that is the type, whatever the branches are (a
+     * path's is not known here, and two may differ); elsewhere, branches of no known type or of two
+     * types leave `any`. The arguments are read as written, sealed or not.
      */
     private fun returnTypeOf(call: JsonObject): String? {
         val declared = A2ui.callName(call)?.let(BaseProfile.functionReturnTypes::get) ?: return null

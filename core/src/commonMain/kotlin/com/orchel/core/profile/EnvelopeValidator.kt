@@ -92,7 +92,7 @@ enum class Finding {
     FUNCTION_ARGS,
     /** A function call in an event's context, which goes to the server. */
     FUNCTION_IN_EVENT,
-    /** Raised by the project service: a computed path of a lower class than a path it reads. */
+    /** A computed path, or a path a local action writes, of a lower class than a path its value reads. */
     COMPUTED_CLASS,
     /** Raised by the project service: a computed path inside an array or outside a surface scope. */
     COMPUTED_PLACE,
@@ -282,10 +282,12 @@ object EnvelopeValidator {
         val templateScope = mutableMapOf<String, String>()
         val onPath = mutableSetOf<String>()
         val visited = mutableSetOf<String>()
+        val repeats = DrawnSize.Repeats(components)
         fun dfs(id: String, depth: Int, within: String?): Finding? {
             if (depth > BaseProfile.Budgets.GRAPH_DEPTH) return Finding.BUDGET_DEPTH
             if (!onPath.add(id)) return Finding.GRAPH_CYCLE
-            visited += id
+            // A component named from two places is drawn in both, which doubles at every level that does it.
+            if (!visited.add(id) && repeats.pastBound(id)) return Finding.BUDGET_BYTES
             if (within != null) templateScope[id] = within
             val component = components.getValue(id)
             for (ref in CatalogRefs.refs(component)) {
@@ -391,7 +393,7 @@ object EnvelopeValidator {
                 return Verdict.of(Finding.ACCOUNT_PATH)
             }
         }
-        deviceFinding(components.values, surfaceSchema)?.let { return Verdict.of(it) }
+        deviceFinding(components, surfaceSchema, templateScope)?.let { return Verdict.of(it) }
         StateRules.bindingFinding(
             scopes,
             envelope.surfaceId,
@@ -803,11 +805,14 @@ object EnvelopeValidator {
      * The first device event among [components]' actions whose context is not what the base profile's
      * `deviceEvents` table takes on this surface: `EVENT_CONTEXT`, `DEVICE_CONTEXT` or `DEVICE_TARGET`.
      */
-    private fun deviceFinding(components: Collection<JsonObject>, surfaceSchema: JsonObject?): Finding? {
-        for (component in components) for (action in CatalogRefs.actions(component)) {
+    private fun deviceFinding(components: Map<String, JsonObject>, surfaceSchema: JsonObject?, templateScope: Map<String, String>): Finding? {
+        for ((id, component) in components) for (action in CatalogRefs.actions(component)) {
             val event = (action as? JsonObject)?.get("event") as? JsonObject ?: continue
             val name = event["name"].asString()?.takeIf { it in DeviceEvents.names } ?: continue
             DeviceEvents.contextFinding(name, event["context"] as? JsonObject, surfaceSchema)?.let { return it }
+            // base-reach: a row's value is the tapped row's, so the button stands in that list.
+            val list = DeviceEvents.rowList(name, event["context"] as? JsonObject)
+            if (list != null && templateScope[id] != list) return Finding.DEVICE_CONTEXT
         }
         return null
     }

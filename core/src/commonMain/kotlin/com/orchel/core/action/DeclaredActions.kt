@@ -41,8 +41,12 @@ sealed interface DeclaredEffect {
     data class SetItem(val field: String, val value: JsonPrimitive) : DeclaredEffect
 }
 
-/** What the person typed that an action's request carries: a leaf of the surface scope they write. */
-data class DeclaredArgument(val path: String, val required: Boolean)
+/**
+ * What the person typed that an action's request carries: a leaf of the surface scope they write. A
+ * [file] argument (app-files) holds a picked file's handle, which never leaves: the file is sent first
+ * ([com.orchel.core.files.FileUploads.sendFirst]) and the request carries the id the backend gave it.
+ */
+data class DeclaredArgument(val path: String, val required: Boolean, val file: Boolean = false)
 
 /** One row of the sheet: the declaration's [label], and the [value] key the trust zone fills. */
 data class ConfirmationLine(val label: String, val value: String)
@@ -103,7 +107,7 @@ object ActionArguments {
             if (argument.path in hidden) continue
             // The bundle's check, again on this path: only what the person writes ever leaves this way.
             val node = StatePaths.nodeAt(scope.schema.schema, argument.path) ?: continue
-            if (!mayCarry(scope.schema.schema, argument.path, node)) continue
+            if (!mayCarry(scope.schema.schema, argument, node)) continue
             val value = (scope.read(argument.path) as? JsonPrimitive)?.takeIf { it !is JsonNull } ?: continue
             if (value.isString && value.content.isBlank()) continue
             put(name, value)
@@ -114,21 +118,28 @@ object ActionArguments {
     fun complete(action: DeclaredAction, arguments: Map<String, JsonPrimitive>): Boolean =
         action.arguments.none { (name, argument) -> argument.required && name !in arguments }
 
+    /** The names of [action]'s file arguments: their values are handles, to be sent first and replaced. */
+    fun files(action: DeclaredAction): Set<String> = action.arguments.filterValues { it.file }.keys
+
     /** The paths the action's success clears. */
     fun paths(action: DeclaredAction): List<String> = action.arguments.values.map { it.path }
 
-    internal val NEVER = setOf(DataClass.SECRET, DataClass.DEVICE_ONLY)
-
     /**
-     * Whether the leaf [node] at [path] of [schema] may be an argument: one the person writes, or
-     * (device-capabilities) one a plugin wrote under its target, never secret or device-only. A photo
-     * handle is device-only, so it never is.
+     * Whether the leaf [node] of [schema] that [argument] names may be one: one the person writes, or
+     * (device-capabilities) one a plugin wrote under its target, never secret or device-only. A picked
+     * file's handle is device-only, so only a file argument may name it, since the handle itself stays:
+     * a photo's or a document's ([DeviceEvents.isPickedFile]), and of what plugins write nothing else.
      */
-    internal fun mayCarry(schema: JsonObject, path: String, node: JsonObject): Boolean {
-        if (StatePaths.classOf(node) in NEVER) return false
+    internal fun mayCarry(schema: JsonObject, argument: DeclaredArgument, node: JsonObject): Boolean {
+        when (StatePaths.classOf(node)) {
+            DataClass.SECRET -> return false
+            DataClass.DEVICE_ONLY -> if (!argument.file) return false
+            else -> Unit
+        }
         return when (StatePaths.writerOf(node)) {
             Writer.USER -> true
-            Writer.SDK -> DeviceEvents.writerPlugin(schema, path) != null
+            Writer.SDK ->
+                if (StatePaths.classOf(node) == DataClass.DEVICE_ONLY) DeviceEvents.isPickedFile(schema, argument.path) else DeviceEvents.writerPlugin(schema, argument.path) != null
             else -> false
         }
     }
@@ -147,9 +158,13 @@ class DeclaredActions(val all: Map<String, DeclaredAction>) {
     fun listsOf(surfaceId: String): Set<String> =
         all.values.filter { surfaceId in it.surfaces && it.target == ActionTarget.ITEM }.mapNotNullTo(mutableSetOf()) { it.list }
 
-    /** Paths of [surfaceId]'s scope some action names as an argument: they are never kept in saved state. */
+    /**
+     * Paths of [surfaceId]'s scope some action names as an argument: they are never kept in saved state. A
+     * file's is not one of them (app-files): it holds a handle that says nothing outside this phone, and the
+     * name and status beside it are kept, so a restored form still has the file it says it has.
+     */
     fun argumentPathsOf(surfaceId: String): Set<String> =
-        all.values.filter { surfaceId in it.surfaces }.flatMapTo(mutableSetOf()) { ActionArguments.paths(it) }
+        all.values.filter { surfaceId in it.surfaces }.flatMapTo(mutableSetOf()) { action -> action.arguments.values.filter { !it.file }.map { it.path } }
 
     /** The routes some action's `after.replace` makes the stack's only entry (tab-routes): a saved stack may start at one. */
     val replaceTargets: Set<String> get() = all.values.mapNotNullTo(mutableSetOf()) { a -> a.after?.takeIf { it.replace }?.route }
@@ -157,7 +172,8 @@ class DeclaredActions(val all: Map<String, DeclaredAction>) {
     /** The first rule any declaration breaks against [scopes], the [builtIns] and the bundle's [flows], or null. */
     fun problem(scopes: ScopeSet, builtIns: Set<String>, flows: Collection<FlowDocument> = emptyList()): String? {
         for ((name, action) in all) {
-            if (name in builtIns) return "ACTION_BUILT_IN"
+            // native-reach: `app.` names the app's own device actions, in this build or a newer one.
+            if (name in builtIns || name.startsWith(DeviceEvents.OWN_PREFIX)) return "ACTION_BUILT_IN"
             problemOf(action, scopes, flows)?.let { return it }
         }
         return null
@@ -204,13 +220,13 @@ class DeclaredActions(val all: Map<String, DeclaredAction>) {
         return if (values.toSet().size != values.size) "ACTION_CONFIRMATION" else null
     }
 
-    /** Each argument is a scalar the person writes, on every surface the action names, and neither secret nor device-only. */
+    /** Each argument is a scalar the person writes, on every surface the action names, never secret, and device-only for a file alone. */
     private fun argumentProblem(action: DeclaredAction, scopes: ScopeSet): String? {
         for (surface in action.surfaces) {
             val own = scopes.surface(surface)
             for (argument in action.arguments.values) {
                 val node = own?.let { argumentNode(it.schema, argument.path) }
-                if (own == null || node == null || !ActionArguments.mayCarry(own.schema, argument.path, node)) return "ACTION_ARGUMENT"
+                if (own == null || node == null || !ActionArguments.mayCarry(own.schema, argument, node)) return "ACTION_ARGUMENT"
             }
         }
         return null
@@ -319,9 +335,10 @@ class DeclaredActions(val all: Map<String, DeclaredAction>) {
             return raw.mapValues { (name, argument) ->
                 if (!FIELD.matches(name)) return null
                 val own = argument as? JsonObject ?: return null
-                if (own.keys != setOf("path", "required")) return null
+                if (own.keys - "file" != setOf("path", "required")) return null
                 val path = own["path"].text()?.takeIf(POINTER::matches) ?: return null
-                DeclaredArgument(path, (own["required"] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull ?: return null)
+                val file = own["file"]?.let { (it as? JsonPrimitive)?.takeIf { p -> !p.isString }?.booleanOrNull ?: return null } ?: false
+                DeclaredArgument(path, (own["required"] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull ?: return null, file)
             }
         }
 

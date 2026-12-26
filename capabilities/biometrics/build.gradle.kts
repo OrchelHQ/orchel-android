@@ -1,4 +1,4 @@
-// device-capabilities: The owner check at a confirmation sheet (`confirmation.authenticate`): BiometricPrompt with the
+// device-capabilities: The owner check at a confirmation sheet (`confirmation.authenticate`) or on a screen (`device.authenticate`): BiometricPrompt with the
 // device credential as fallback, through androidx.biometric, which only this module brings.
 // Its manifest declares this plugin's permissions and nothing else, so an app without it has none of them.
 plugins {

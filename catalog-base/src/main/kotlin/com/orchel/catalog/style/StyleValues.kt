@@ -385,10 +385,10 @@ fun currentStyleNames(): StyleNamesInEffect {
 class StyleReader(val names: StyleNamesInEffect) {
     fun box(raw: Map<*, *>, justify: Justify = Justify.START, align: CrossAlign = CrossAlign.START): BoxSpec = BoxSpec(
         width = length(raw["width"]),
-        height = length(raw["height"]),
-        minWidth = number(raw["minWidth"]) ?: 0f,
+        height = tall(raw["height"]),
+        minWidth = wide(raw["minWidth"]) ?: 0f,
         minHeight = number(raw["minHeight"]) ?: 0f,
-        maxWidth = number(raw["maxWidth"]),
+        maxWidth = wide(raw["maxWidth"]),
         maxHeight = number(raw["maxHeight"]),
         grow = number(raw["grow"]),
         padding = edges(raw["padding"]) ?: Edges.ZERO,
@@ -453,9 +453,9 @@ class StyleReader(val names: StyleNamesInEffect) {
         type = type(raw),
         align = justify(raw["align"]) ?: Justify.START,
         width = length(raw["width"]),
-        minWidth = number(raw["minWidth"]) ?: 0f,
+        minWidth = wide(raw["minWidth"]) ?: 0f,
         grow = number(raw["grow"]),
-        maxWidth = number(raw["maxWidth"]),
+        maxWidth = wide(raw["maxWidth"]),
         runs = (raw["runs"] as? List<*>).orEmpty().mapNotNull { r ->
             val run = r as? Map<*, *> ?: return@mapNotNull null
             val start = number(run["start"])?.toInt() ?: return@mapNotNull null
@@ -468,10 +468,10 @@ class StyleReader(val names: StyleNamesInEffect) {
 
     fun image(raw: Map<*, *>): ImageSpec = ImageSpec(
         width = length(raw["width"]),
-        height = length(raw["height"]),
-        minWidth = number(raw["minWidth"]) ?: 0f,
+        height = tall(raw["height"]),
+        minWidth = wide(raw["minWidth"]) ?: 0f,
         minHeight = number(raw["minHeight"]) ?: 0f,
-        maxWidth = number(raw["maxWidth"]),
+        maxWidth = wide(raw["maxWidth"]),
         maxHeight = number(raw["maxHeight"]),
         grow = number(raw["grow"]),
         radius = corners(raw["radius"]),
@@ -519,27 +519,41 @@ class StyleReader(val names: StyleNamesInEffect) {
     }
 
     companion object {
-        fun number(value: Any?): Float? = (value as? Number)?.toFloat()
+        /**
+         * The longest width and height one part is given, in dp, some seven and fourteen screens. A layout holds a
+         * part's two sides in one number, and one that does not fit in it ends the app, so a longer side draws at
+         * this length; content longer than it scrolls as ever, since a part that hugs its content has no such length.
+         */
+        const val MOST_WIDTH = 6_000f
+        const val MOST_HEIGHT = 12_000f
+
+        fun number(value: Any?): Float? = (value as? Number)?.toFloat()?.takeIf { it.isFinite() }?.coerceIn(-MOST_HEIGHT, MOST_HEIGHT)
+
+        /** [number] as a width. */
+        fun wide(value: Any?): Float? = number(value)?.coerceIn(-MOST_WIDTH, MOST_WIDTH)
 
         /** census-batch-2: a positive width ÷ height, else none. */
         fun aspect(value: Any?): Float? = number(value)?.takeIf { it > 0f && it.isFinite() }
 
         /** One radius for every corner, or `[topLeft, topRight, bottomRight, bottomLeft]` (census-batch-1). */
         fun corners(value: Any?): Corners = when (value) {
-            is Number -> Corners.of(value.toFloat())
+            is Number -> Corners.of(number(value) ?: 0f)
             is List<*> -> value.map { number(it) ?: 0f }.takeIf { it.size == 4 }?.let { Corners(it[0], it[1], it[2], it[3]) } ?: Corners.ZERO
             else -> Corners.ZERO
         }
 
         fun length(value: Any?): StyleLength? = when {
             value == "fill" -> StyleLength.Fill
-            value is Number -> StyleLength.Fixed(value.toFloat())
+            value is Number -> wide(value)?.let(StyleLength::Fixed)
             else -> null
         }
 
+        /** [length] as a height. */
+        fun tall(value: Any?): StyleLength? = if (value is Number) number(value)?.let(StyleLength::Fixed) else length(value)
+
         /** One number for every side, or `[top, right, bottom, left]`. */
         fun edges(value: Any?): Edges? = when (value) {
-            is Number -> value.toFloat().let { Edges(it, it, it, it) }
+            is Number -> number(value)?.let { Edges(it, it, it, it) }
             is List<*> -> value.map { number(it) ?: 0f }.takeIf { it.size == 4 }?.let { Edges(it[0], it[1], it[2], it[3]) }
             else -> null
         }

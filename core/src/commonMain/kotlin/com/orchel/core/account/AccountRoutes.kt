@@ -9,6 +9,7 @@ interface AccountRoutes {
     suspend fun verifyCode(email: String, code: String): AccountAnswer<SignedIn>
     suspend fun challenge(): AccountAnswer<AccountChallenge>
     suspend fun google(idToken: String, nonce: String): AccountAnswer<SignedIn>
+    suspend fun apple(idToken: String, nonce: String, authorizationCode: String): AccountAnswer<SignedIn>
     suspend fun guest(): AccountAnswer<SignedIn>
     suspend fun renew(token: DeviceToken): AccountAnswer<IssuedCredential>
     suspend fun signOut(token: DeviceToken, everywhere: Boolean): AccountAnswer<Unit>

@@ -1,5 +1,6 @@
 package com.orchel.catalog.style
 
+import com.orchel.catalog.drawn
 import com.orchel.catalog.g1.exactSize
 import androidx.a2ui.compose.runtime.A2uiComponentReference
 import androidx.a2ui.compose.runtime.A2uiComponentScope
@@ -844,7 +845,7 @@ internal fun Modifier.boxSize(width: StyleLength?, height: StyleLength?, minWidt
  */
 @Composable
 internal fun StyledMeter(reading: com.orchel.catalog.g3.MeterReading, circular: Boolean, raw: Map<*, *>, modifier: Modifier) {
-    val facts = MeterFacts(reading.label, reading.shown, reading.spoken, reading.value.toFloat(), reading.min.toFloat(), reading.max.toFloat(), reading.fraction)
+    val facts = MeterFacts(reading.label, reading.shown, reading.spoken, reading.value.drawn(), reading.min.drawn(), reading.max.drawn(), reading.fraction)
     if (circular) StyledRing(facts, raw, modifier) else StyledBar(facts, raw, modifier)
 }
 

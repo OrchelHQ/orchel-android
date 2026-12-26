@@ -68,7 +68,7 @@ internal object OrchelVideo : VideoComponent() {
                     }
                 }
             }
-            OrchelMediaControls(playback, recipe, part = "controls")
+            OrchelMediaControls(playback, recipe, model.description, part = "controls")
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(caption.gap)) {
                 OrchelG4Text(model.description.orEmpty(), caption.type, caption.content, Modifier.weight(1f))
                 OrchelG4Text(G4Strings.status(playback.shown), status.type, status.content, Modifier.politeStatus())

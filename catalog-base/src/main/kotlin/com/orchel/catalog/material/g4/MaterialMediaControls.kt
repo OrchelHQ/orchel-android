@@ -29,12 +29,12 @@ import com.orchel.catalog.icons.iconRole
 /**
  * The Material pack's media controls, for Video and AudioPlayer (part `controls`), drawn by the
  * caller's `recipe("Video")` or `recipe("AudioPlayer")`, which name the same details: a filled icon
- * button that plays, pauses or plays again (named by what it does, Material's own target and disabled
- * look), Material's `Slider` to seek (with forward and back 10 seconds as accessibility actions), and
+ * button that plays, pauses or plays again (named by what it does and the media's [description],
+ * Material's own target and disabled look), Material's `Slider` to seek (with forward and back 10 seconds as accessibility actions), and
  * the time.
  */
 @Composable
-internal fun MaterialMediaControls(playback: Playback, recipe: Recipe, modifier: Modifier = Modifier) {
+internal fun MaterialMediaControls(playback: Playback, recipe: Recipe, description: String?, modifier: Modifier = Modifier) {
     val play = recipe.part("controlsPlay")
     val time = recipe.part("controlsTime")
     var dragging by remember { mutableStateOf<Float?>(null) }
@@ -50,7 +50,7 @@ internal fun MaterialMediaControls(playback: Playback, recipe: Recipe, modifier:
             enabled = playback.enabled,
             colors = IconButtonDefaults.filledIconButtonColors().copy(containerColor = play.background, contentColor = play.content),
         ) {
-            Icon(catalogIcon(icon).orBlank(), contentDescription = name)
+            Icon(catalogIcon(icon).orBlank(), contentDescription = G4Strings.media(name, description))
         }
         Slider(
             value = dragging ?: playback.positionMs.toFloat().coerceIn(0f, duration.coerceAtLeast(0f)),

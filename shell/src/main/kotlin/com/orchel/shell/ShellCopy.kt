@@ -1,6 +1,7 @@
 package com.orchel.shell
 
 import com.orchel.core.action.SheetWords
+import com.orchel.core.shell.SendingWords
 import com.orchel.core.transport.FailureCode
 
 /**
@@ -38,6 +39,14 @@ data class ShellCopy(
     val acknowledge: String = "OK",
     val undoUnavailable: String = "That change can no longer be undone.",
     val notMade: String = "The change was not made.",
+    /** While the files of a press are on their way (app-files), beside [sendingAmount] and [cancel]. */
+    val sending: String = SendingWords.SENDING,
+    /** How far they have got: "3.2" and "12 MB", as the phone writes them. */
+    val sendingAmount: (sent: String, total: String) -> String = SendingWords::amount,
+    /** The files of a press did not go and its action has no words for why; what was picked is still there. */
+    val notSent: String = SendingWords.NOT_SENT,
+    /** The same for want of a connection: pressing again goes on where it stopped. */
+    val notSentConnection: String = SendingWords.NOT_SENT_CONNECTION,
     /** A required argument was left empty and the action declares no words for it; nothing was sent. */
     val incomplete: String = "Something this needs is missing. Nothing was sent.",
     /** The bar while a consequential action's details are being read. */

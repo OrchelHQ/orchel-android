@@ -18,7 +18,7 @@ Every module is on Maven Central as `ai.orchel:<module>:<version>`:
 | `renderer-compose` | The Jetpack Compose renderer for A2UI surfaces |
 | `shell` | The generic shell that hosts one flow |
 | `account-google` | Google sign-in through Credential Manager, for an app that offers it |
-| `capabilities-biometrics`, `-bluetooth`, `-camera`, `-location`, `-notifications`, `-photos`, `-share` | One device capability each; an app adds only the ones it uses, and with them only their permissions |
+| `capabilities-biometrics`, `-bluetooth`, `-camera`, `-handoff`, `-haptics`, `-location`, `-notifications`, `-photos`, `-review`, `-scanner`, `-share` | One device capability each; an app adds only the ones it uses, and with them only their permissions |
 | `catalog-testing` | Test helpers for a catalog: measuring, semantics checks, a JVM screenshot harness (tests only) |
 | `versions` | The SDK's pins as a Gradle version catalog |
 

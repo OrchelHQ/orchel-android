@@ -1,5 +1,6 @@
 package com.orchel.catalog.g2
 
+import com.orchel.catalog.drawn
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -70,11 +71,12 @@ import com.orchel.core.media.MediaRef
 /**
  * The text a field edits, following the data model: what the person types is handed to
  * [onChange] once; the value the shell hydrates back is shown, and an echo of what was typed never
- * moves the cursor (an echo arrives after the person may already have typed further).
+ * moves the cursor (an echo arrives after the person may already have typed further). A [private]
+ * field's text ([isPrivate]) is held in memory only: the system never saves it with the activity.
  */
 @Composable
-fun rememberEchoingTextFieldState(value: String?, onChange: (String) -> Unit): TextFieldState {
-    val state = rememberTextFieldState(value.orEmpty())
+fun rememberEchoingTextFieldState(value: String?, private: Boolean = false, onChange: (String) -> Unit): TextFieldState {
+    val state = if (private) remember { TextFieldState(value.orEmpty()) } else rememberTextFieldState(value.orEmpty())
     val shown by rememberUpdatedState(value.orEmpty())
     val notify by rememberUpdatedState(onChange)
     // What this field dispatched and has not yet seen hydrated back, oldest first (bounded).
@@ -102,6 +104,9 @@ fun rememberEchoingTextFieldState(value: String?, onChange: (String) -> Unit): T
 }
 
 private const val MAX_PENDING = 32
+
+/** A variant whose text is a secret: a password or a one-time code, never kept in saved state. */
+val TextFieldVariant.isPrivate: Boolean get() = this == TextFieldVariant.PASSWORD || this == TextFieldVariant.ONE_TIME_CODE
 
 /** The keyboard and IME action of each variant: digits, email, phone, a search key, a one-time code pad, a password's keyboard. */
 val TextFieldVariant.keyboard: KeyboardOptions
@@ -192,7 +197,7 @@ fun Modifier.stepperValue(model: StepperModel): Modifier = clearAndSetSemantics 
     contentDescription = model.label
     stateDescription = model.valueText
     liveRegion = LiveRegionMode.Polite
-    progressBarRangeInfo = ProgressBarRangeInfo(model.value.toFloat(), model.min.toFloat()..model.max.toFloat())
+    progressBarRangeInfo = ProgressBarRangeInfo(model.value.drawn(), model.min.drawn()..model.max.drawn())
     if (model.enabled) {
         setProgress { target -> model.set(target.toDouble()) }
         customActions = listOf(
@@ -276,7 +281,7 @@ internal object PasswordStrings {
 fun passwordMask(variant: TextFieldVariant, revealed: Boolean): OutputTransformation? =
     if (variant == TextFieldVariant.PASSWORD && !revealed) PasswordMask else null
 
-private object PasswordMask : OutputTransformation {
+internal object PasswordMask : OutputTransformation {
     override fun TextFieldBuffer.transformOutput() {
         val count = length
         if (count > 0) replace(0, count, BULLET.repeat(count))

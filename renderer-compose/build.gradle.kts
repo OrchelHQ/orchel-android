@@ -33,6 +33,8 @@ android {
         getByName("test").kotlin.directories.add("../core/src/testShared/kotlin")
         // On the JVM the goldens are read from the classpath, and the sample media from the test's resources.
         getByName("test").resources.directories.add("../core/src/commonTest/resources/contracts")
+        // The device tests' own screens (`presets/`), which PresetsJvmTest holds to the validator.
+        getByName("test").resources.directories.add("src/androidTest/assets")
         getByName("test").res.directories.add("src/androidTest/res-samples")
         // census-batch-3's styled-depth: its drawn effect pictures as the app's compiled assets (scripts/sync-contracts.sh).
         getByName("test").res.directories.add("src/test/res-design")
@@ -101,8 +103,10 @@ dependencies {
     // classes jar, and any jar it needs, on the worker's classpath when -PorchelAppCatalogJars names
     // them (path-separated); its AppCatalog class is installed before the first render.
     // scripts/render-worker.sh passes them; without the property the worker draws the base alone.
+    // scripts/a11y-audits.sh --project passes them too, for the audit's screens on a device (project-audits).
     providers.gradleProperty("orchelAppCatalogJars").orNull?.takeIf { it.isNotBlank() }?.let { jars ->
         testRuntimeOnly(files(jars.split(File.pathSeparator)))
+        androidTestRuntimeOnly(files(jars.split(File.pathSeparator)))
     }
 
     // The checks the renderer's suites and a host's generated contract tests share.
@@ -115,3 +119,7 @@ dependencies {
     // Accessibility Test Framework checks (contrast, touch targets, labels) on Compose nodes.
     androidTestImplementation(libs.compose.ui.test.junit4.accessibility)
 }
+
+// render-hosting: `renderWorkerDist`, the render worker as a folder that runs without Gradle. Not in the
+// public mirror, so applied only where present.
+file("render-worker.gradle.kts").takeIf { it.isFile }?.let { apply(from = it) }

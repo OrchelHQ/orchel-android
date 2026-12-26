@@ -1,5 +1,6 @@
 package com.orchel.catalog.g1
 
+import com.orchel.catalog.whole
 import com.orchel.catalog.g2.takesInput
 import com.orchel.catalog.orchel.a2uiAccessibility
 import com.orchel.catalog.style.ChildBox
@@ -15,6 +16,7 @@ import com.orchel.catalog.style.lookObject
 import com.orchel.catalog.style.LookCard
 import com.orchel.catalog.g2.takesInput
 import com.orchel.catalog.style.styleObject
+import com.orchel.core.files.StoredFiles
 import com.orchel.core.pack.AvatarTones
 
 import android.provider.Settings
@@ -947,13 +949,13 @@ abstract class AvatarContract : A2uiComponent {
 
     /**
      * The picture's source (proof-lists, base@14): absent, none; given, written or bound (a List row's
-     * own picture), an `orchel-asset://` name, and anything else or a path that holds nothing the empty
+     * own picture), an `orchel-asset://` name or a file the backend sent (app-files), and anything else or a path that holds nothing the empty
      * source, which the media loader refuses: the initials, as a picture that fails.
      */
     @Composable
     private fun A2uiComponentScope.pictureOf(properties: A2uiComponentProperties): String? {
         if (!properties.contains(Url)) return null
-        return properties.bind(Url)?.takeIf { it.startsWith(ORCHEL_ASSET) }.orEmpty()
+        return properties.bind(Url)?.takeIf { it.startsWith(ORCHEL_ASSET) || StoredFiles.idOf(it) != null }.orEmpty()
     }
 
     companion object {
@@ -1087,7 +1089,7 @@ abstract class BadgeContract : A2uiComponent {
     @Composable
     final override fun A2uiComponentScope.Content(properties: A2uiComponentProperties, modifier: Modifier) {
         val text = properties.bind(Text)?.takeIf { it.isNotBlank() }
-        val count = properties.bind(Count)?.toInt()?.coerceAtLeast(0)
+        val count = properties.bind(Count)?.whole()?.coerceAtLeast(0)
         val inferred = when {
             count != null -> BadgeVariant.Count
             text != null -> BadgeVariant.Label

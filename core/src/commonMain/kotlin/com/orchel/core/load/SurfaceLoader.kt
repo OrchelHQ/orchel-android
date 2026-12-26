@@ -85,7 +85,7 @@ class SurfaceLoader(
      * a node carrying a fallback is drawn as its fallback where this says no ([ReleaseFit.resolve]),
      * before the definition is validated, so what is judged is what is drawn.
      */
-    private val drawable: (String) -> Boolean = { it in BaseProfile.components },
+    private val drawable: (String) -> Boolean = { it in BaseProfile.componentDigests },
     /** Told the surface whose definition the validator refused. */
     private val onRejected: (surface: String) -> Unit = {},
     /** The backend answered the load's current caller with data: it takes the person the load was asked for. */

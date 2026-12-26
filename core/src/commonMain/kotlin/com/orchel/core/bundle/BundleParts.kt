@@ -15,6 +15,7 @@ import com.orchel.core.protocol.BundleRequires
 import com.orchel.core.protocol.BundleScope
 import com.orchel.core.protocol.BundleStates
 import com.orchel.core.protocol.BundleTemplate
+import com.orchel.core.protocol.JsonNesting
 import com.orchel.core.protocol.SurfaceRules
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerializationException
@@ -212,6 +213,16 @@ object BundleParts {
         BundleRefusal(BundleRule.LIMIT, "", BundleLimit.INDEX_BYTES, BaseProfile.Budgets.BUNDLE_BYTES.toLong(), has),
     )
 
+    /** A document of a release nesting past what is read, at [path]: `BUNDLE_LIMIT` `depth`; null when it does not. */
+    internal fun nestingProblem(bytes: ByteArray, position: Int? = null, vararg path: String): PartRefusal? {
+        val has = JsonNesting.of(bytes)
+        if (has <= JsonNesting.MOST) return null
+        return PartRefusal(
+            BundleFinding.BUNDLE_LIMIT,
+            BundleRefusal(BundleRule.LIMIT, BundleRefusal.pointer(*path), BundleLimit.DEPTH, JsonNesting.MOST.toLong(), has.toLong(), position),
+        )
+    }
+
     /** A part's hash or length is wrong, or it is not a part of its kind: `BUNDLE_RULES` rule `PART`. */
     fun wrongPart(position: Int, field: String = "parts") = partRule(position, field)
 
@@ -221,7 +232,16 @@ object BundleParts {
         return BundleVerifier.signatureValid(bytes, signature, key)
     }
 
-    /** The trusted key that signed [bytes] (a baseline names none), or null. */
+    /**
+     * Whether [bytes] this phone already holds are signed by [keyId], a key of [trust]'s chain, revoked
+     * since or not (release-trust): they were verified when they arrived.
+     */
+    fun held(bytes: ByteArray, signature: ByteArray, keyId: String, trust: BundleTrust): Boolean {
+        val key = trust.heldKey(keyId) ?: return false
+        return BundleVerifier.signatureValid(bytes, signature, key)
+    }
+
+    /** The key of the chain that signed the app's own [bytes] (a baseline names none), or null. */
     fun signer(bytes: ByteArray, signature: ByteArray, trust: BundleTrust): String? =
         trust.keys().entries.firstOrNull { (_, key) -> BundleVerifier.signatureValid(bytes, signature, key) }?.key
 
@@ -231,6 +251,7 @@ object BundleParts {
      */
     fun index(ref: BundleRef?, bytes: ByteArray): Result<BundleIndex> {
         if (bytes.size > BaseProfile.Budgets.BUNDLE_BYTES) return failure(indexLimit(bytes.size.toLong()))
+        nestingProblem(bytes)?.let { return failure(it) }
         val index = decode(BundleIndex.serializer(), bytes) ?: return failure(rule(BundleRule.SCHEMA))
         if (index.bundle != BundleIndex.FORMAT) return failure(rule(BundleRule.FORMAT, "bundle"))
         if (ref != null && index.profile != ref.profile) return failure(rule(BundleRule.FORMAT, "profile"))
@@ -257,6 +278,7 @@ object BundleParts {
                     is Result.Failed -> return read
                 }
                 if (bytes.size.toLong() != ref.bytes || hash(bytes) != ref.sha256) return failure(wrongPart(position, "indexes"))
+                nestingProblem(bytes, position, "indexes", position.toString())?.let { return failure(it) }
                 val document = decode(ChildIndex.serializer(), bytes)?.takeIf { it.bundle == BundleIndex.CHILD_FORMAT }
                     ?: return failure(wrongPart(position, "indexes"))
                 addAll(document.parts)
@@ -410,8 +432,10 @@ object BundleParts {
     internal fun intact(entry: IndexPart, bytes: ByteArray): Boolean = bytes.size.toLong() == entry.bytes && hash(bytes) == entry.sha256
 
     /** Intact [bytes] of [entry] decoded by the schema of its kind, once; a part that is not one is rule PART at [position]. */
-    internal fun decode(position: Int, entry: IndexPart, bytes: ByteArray): Result<Any> =
-        parsed(entry, bytes)?.let { Result.Ok(it) } ?: failure(wrongPart(position))
+    internal fun decode(position: Int, entry: IndexPart, bytes: ByteArray): Result<Any> {
+        if (entry.kind != BundleIndex.MEDIA) nestingProblem(bytes, position, "parts", position.toString())?.let { return failure(it) }
+        return parsed(entry, bytes)?.let { Result.Ok(it) } ?: failure(wrongPart(position))
+    }
 
     /** The templates of a part [open] decoded, or null when it is not a screens part. */
     internal fun templatesOf(part: Any): Map<String, BundleTemplate>? = (part as? ScreensPart)?.templates
@@ -442,7 +466,10 @@ object BundleParts {
         val templates = linkedMapOf<String, BundleTemplate>()
         for ((position, entry) in release.needed(platform)) {
             val bytes = parts[entry.sha256] ?: return failure(wrongPart(position))
-            val part = parsed(entry, bytes) ?: return failure(wrongPart(position))
+            val part = when (val read = decode(position, entry, bytes)) {
+                is Result.Ok -> read.value
+                is Result.Failed -> return read
+            }
             if (part === MediaBody) continue
             val screens = templatesOf(part)
             if (screens != null) templates.putAll(screens) else head.add(position, part)?.let { return failure(it) }

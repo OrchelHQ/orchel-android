@@ -68,7 +68,7 @@ internal object MaterialVideo : VideoComponent() {
                     }
                 }
             }
-            MaterialMediaControls(playback, recipe)
+            MaterialMediaControls(playback, recipe, model.description)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(caption.gap)) {
                 Text(model.description.orEmpty(), Modifier.weight(1f), style = caption.type, color = caption.content)
                 Text(G4Strings.status(playback.shown), Modifier.politeStatus(), style = status.type, color = status.content)

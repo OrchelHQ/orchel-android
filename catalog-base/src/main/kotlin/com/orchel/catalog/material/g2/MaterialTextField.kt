@@ -32,6 +32,7 @@ import com.orchel.catalog.g2.TextFieldVariant
 import com.orchel.catalog.g2.counterText
 import com.orchel.catalog.g2.keyboard
 import com.orchel.catalog.g2.lineLimits
+import com.orchel.catalog.g2.isPrivate
 import com.orchel.catalog.g2.rememberEchoingTextFieldState
 import com.orchel.catalog.g2.textFieldContentType
 import com.orchel.catalog.icons.catalogIcon
@@ -58,7 +59,7 @@ internal object MaterialTextField : TextFieldComponent() {
 
     @Composable
     override fun Draw(model: TextFieldModel, modifier: Modifier) {
-        val state = rememberEchoingTextFieldState(model.value, model.onChange)
+        val state = rememberEchoingTextFieldState(model.value, model.variant.isPrivate, model.onChange)
         val empty by remember(state) { derivedStateOf { state.text.isEmpty() } }
         val recipe = recipe("TextField", model.variant.wire,
             setOfNotNull(

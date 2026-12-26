@@ -47,6 +47,11 @@ enum class AppEvent {
     CHANNEL_IGNORED,
     /** The channel could not be read (code: a transport failure code); the kept one stays. */
     CHANNEL_UNAVAILABLE,
+    /**
+     * The environment has not been heard for a week while the app's own backend answers: the screens a flag
+     * can stop are held back until it is (release-trust). Once per process.
+     */
+    CHANNEL_OVERDUE,
     /** The day's install check-in got no `2xx` (code: a transport failure code); the next read of the channel that day sends it again (device-counts). */
     CHECK_IN_FAILED,
     /**

@@ -24,7 +24,7 @@ class GoogleProviderSignIn(
     private val serverClientId: String,
     private val activity: () -> Activity?,
 ) : ProviderSignIn {
-    override suspend fun idToken(nonce: String): ProviderAnswer {
+    override suspend fun signIn(nonce: String): ProviderAnswer {
         val host = activity() ?: return ProviderAnswer.Unavailable
         val request = GetCredentialRequest.Builder()
             .addCredentialOption(GetSignInWithGoogleOption.Builder(serverClientId).setNonce(nonce).build())

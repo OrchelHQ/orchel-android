@@ -1,5 +1,6 @@
 package com.orchel.core.channel
 
+import com.orchel.core.bundle.KeyRevocation
 import com.orchel.core.protocol.BundleRequires
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
@@ -26,9 +27,11 @@ data class ReleaseChannel(
     /** A flag not here is off. */
     val flags: Map<String, Boolean>,
     val minimumAppVersion: ChannelMinimum? = null,
+    /** The project's keys not to be trusted any more, each by a later key's signature (release-trust). */
+    val revocations: List<KeyRevocation>,
 ) {
     companion object {
-        const val FORMAT = "orchel.channel/1"
+        const val FORMAT = "orchel.channel/2"
 
         /** The environments a channel may be of (`release-channel.schema.json`). */
         val ENVIRONMENTS: Set<String> = setOf("development", "staging", "production")

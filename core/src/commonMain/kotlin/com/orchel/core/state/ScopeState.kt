@@ -224,6 +224,8 @@ class ScopeState private constructor(val schema: ScopeSchema, val root: JsonObje
 /** catalog-reach: a number or integer leaf that may hold null (`state-scope.schema.json`). */
 internal const val NULLABLE = "x-orchel-nullable"
 
+private const val MAX_NUMBER_CHARS = 400
+
 /** Whether [value] is a valid leaf for [node]: its declared type and bounds. Shared by writes and the saved-state check. */
 internal fun leafValid(node: JsonObject, value: JsonElement): Boolean {
     val primitive = value as? JsonPrimitive ?: return false
@@ -234,8 +236,9 @@ internal fun leafValid(node: JsonObject, value: JsonElement): Boolean {
     return when (node.string("type")) {
         "string" -> primitive.isString && (bound("maxLength")?.let { codePointCount(primitive.content) <= it } ?: true)
         "integer", "number" -> {
-            if (primitive.isString) return false
-            val number = (if (node.string("type") == "integer") primitive.longOrNull?.toDouble() else primitive.doubleOrNull) ?: return false
+            // As many characters as any number a double holds is written in, so none takes long to read.
+            if (primitive.isString || primitive.content.length > MAX_NUMBER_CHARS) return false
+            val number = (if (node.string("type") == "integer") primitive.longOrNull?.toDouble() else primitive.doubleOrNull)?.takeIf { it.isFinite() } ?: return false
             (bound("minimum")?.let { number >= it } ?: true) && (bound("maximum")?.let { number <= it } ?: true)
         }
         "boolean" -> !primitive.isString && primitive.booleanOrNull != null

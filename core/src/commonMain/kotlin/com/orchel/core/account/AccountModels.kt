@@ -71,7 +71,7 @@ enum class AccountCode {
     SERVICE_FAILED,
     /** Nothing answered: whether it happened is not known. */
     NETWORK,
-    /** The device has no provider sign-in to show, or it failed. */
+    /** The device has no provider sign-in to show, or it failed, or the service could not reach the provider. */
     PROVIDER_UNAVAILABLE,
     /** The person closed the provider's sheet. */
     PROVIDER_CANCELLED,

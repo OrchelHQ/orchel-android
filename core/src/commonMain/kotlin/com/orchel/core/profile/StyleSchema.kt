@@ -23,7 +23,8 @@ import kotlin.math.floor
  * `properties`, `additionalProperties` (`false`, or census-batch-5's schema for a map's values),
  * `propertyNames` (census-batch-5), `required`, `items` and (census-batch-1, a dash only beside one
  * width) `if` with `then` and `else`. A keyword it does not read
- * refuses the value: it never passes what it cannot judge.
+ * refuses the value: it never passes what it cannot judge. A number past [MOST] is refused whatever the
+ * definition says, since no platform's layout holds one.
  */
 internal object StyleSchema {
     private val defs: JsonObject by lazy { Json.parseToJsonElement(BaseCatalogRules.STYLE_DEFS).jsonObject }
@@ -98,8 +99,8 @@ internal object StyleSchema {
         "array" -> value is JsonArray
         "string" -> value is JsonPrimitive && value.isString
         "boolean" -> value is JsonPrimitive && !value.isString && value !is JsonNull && value.booleanOrNull != null
-        "number" -> value.number() != null
-        "integer" -> value.number()?.let { it == floor(it) && !it.isInfinite() } == true
+        "number" -> value.number()?.let { it in -MOST..MOST } == true
+        "integer" -> value.number()?.let { it == floor(it) && it in -MOST..MOST } == true
         else -> false
     }
 
@@ -108,6 +109,9 @@ internal object StyleSchema {
     private fun JsonElement.string(): String? = (this as? JsonPrimitive)?.takeIf { it.isString }?.content
 
     private fun JsonElement.number(): Double? = (this as? JsonPrimitive)?.takeIf { !it.isString && it !is JsonNull && it.booleanOrNull == null }?.doubleOrNull
+
+    /** The most a style's number may be, either way: far past any screen, and inside what every layout engine counts in (`STYLE_MOST` in `style_names.py`). */
+    const val MOST = 1_000_000.0
 
     private const val DEFS = "#/\$defs/"
 

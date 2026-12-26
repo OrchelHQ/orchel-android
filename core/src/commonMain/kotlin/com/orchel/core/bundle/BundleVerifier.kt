@@ -1,11 +1,15 @@
 package com.orchel.core.bundle
 
 import com.orchel.core.action.DeclaredActions
+import com.orchel.core.expr.Expressions
 import com.orchel.core.pack.PackValidator
 import com.orchel.core.pack.StyleNames
 import com.orchel.core.pack.ResolvedPack
 import com.orchel.core.profile.EnvelopeValidator
 import com.orchel.core.profile.BaseProfile
+import com.orchel.core.profile.DrawnSize
+import com.orchel.core.profile.Finding
+import com.orchel.core.profile.Verdict
 import com.orchel.core.protocol.A2ui
 import com.orchel.core.protocol.BindingDescriptor
 import com.orchel.core.protocol.BundleDocument
@@ -136,8 +140,9 @@ class VerifiedBundle private constructor(
     }
 
     /**
-     * The components the screen [name] needs that this build lacks or holds at another digest than the
-     * release requires, sorted (native-components, D5); empty when it is drawable, or when the bundle has
+     * What the screen [name] needs that this build lacks or holds at another digest than the release
+     * requires, sorted (native-components, D5): components, and the app's own actions and functions, its
+     * scope's computed values' included (native-reach); empty when it is drawable, or when the bundle has
      * no such template or it failed its check. A screen with any is shown as "Update the app to use this".
      */
     fun lacking(name: String): List<String> = rawTemplate(name)?.let(::lackingOf).orEmpty()
@@ -148,8 +153,10 @@ class VerifiedBundle private constructor(
     /** The template as the bundle carries it, judged by the template rules, before its fallbacks are resolved. */
     internal fun rawTemplate(name: String): Template? = if (screens != null) screens.template(this, name) else document.templates[name]?.template
 
-    internal fun lackingOf(template: Template): List<String> =
-        ReleaseFit.lackingComponents(ReleaseFit.hardComponents(template.components), document.requires.components, advertised)
+    internal fun lackingOf(template: Template): List<String> = ReleaseFit.lackingComponents(
+        ReleaseFit.hardComponents(template.components) + scopes.surface(template.surface)?.computed?.values.orEmpty().flatMap(Expressions::ownCalls),
+        document.requires.components, advertised,
+    )
 
     /** [template] with each fallback resolved for this build. */
     internal fun drawn(template: Template): Template {
@@ -296,10 +303,11 @@ object BundleVerifier : ReleaseChecks {
     fun verify(
         signed: SignedBundle,
         advertised: ClientAdvertisement,
-        trust: BundleTrust = BundleTrust.development(),
+        trust: BundleTrust,
     ): BundleVerdict {
         val publicKey = trust.publicKey(signed.keyId) ?: return refused(BundleFinding.BUNDLE_SIGNATURE, BundleRule.SIGNATURE)
         if (!signatureValid(signed.bytes, signed.signature, publicKey)) return refused(BundleFinding.BUNDLE_SIGNATURE, BundleRule.SIGNATURE)
+        BundleParts.nestingProblem(signed.bytes)?.let { return BundleVerdict.Refused(it.finding, it.detail) }
         val document = try {
             json.decodeFromString<BundleDocument>(signed.bytes.decodeToString())
         } catch (_: SerializationException) {
@@ -334,7 +342,14 @@ object BundleVerifier : ReleaseChecks {
      * The rules that need no template: the packs' shape, that the build fits what the bundle requires,
      * its pack, its scopes, its declared actions, and its icons' drawings within their bound.
      */
-    override fun head(ref: BundleRef, head: BundleDocument, advertised: ClientAdvertisement): BundleVerdict {
+    override fun head(ref: BundleRef, head: BundleDocument, advertised: ClientAdvertisement): BundleVerdict = try {
+        judgedHead(ref, head, advertised)
+    } catch (_: Exception) {
+        // A rule that cannot judge a document refuses it: a release never ends the app.
+        rules(BundleRule.SCHEMA)
+    }
+
+    private fun judgedHead(ref: BundleRef, head: BundleDocument, advertised: ClientAdvertisement): BundleVerdict {
         val document = head
         val requires = document.requires
         // project-style, decision 3: `packs` with no theme, or the older `pack` and its theme, never
@@ -374,7 +389,9 @@ object BundleVerifier : ReleaseChecks {
         if (document.pack != null && document.pack.pack.id != requires.theme) return rules(BundleRule.PACK_THEME, "pack", "pack", "id")
         if (pack != null && PackValidator.validate(pack) != null) return rules(BundleRule.PACK_RULES, *packPath)
         val states = document.states ?: return rules(BundleRule.STATES, "states")
-        val scopes = ScopeSet.of(states.version, states.scopes.map { (id, entry) -> entry.scope.takeIf { it.string("id") == id } ?: return rules(BundleRule.STATES, "states", "scopes", id) })
+        // native-reach: a function the release names and this build has not (or at another digest) refuses no release.
+        val absent = requires.components.filter { (name, digest) -> advertised.components[name] != digest }.keys
+        val scopes = ScopeSet.of(states.version, states.scopes.map { (id, entry) -> entry.scope.takeIf { it.string("id") == id } ?: return rules(BundleRule.STATES, "states", "scopes", id) }, absent)
             ?: return rules(BundleRule.STATES, "states", "scopes")
         val builtIns = BaseProfile.effects.keys
         val actions = DeclaredActions.parse(document.actions.orEmpty().values.map { it.actions })
@@ -395,7 +412,13 @@ object BundleVerifier : ReleaseChecks {
      * judged by its rules, which do not know its components: it is never drawn here, and its screen asks
      * for an update.
      */
-    override fun template(bundle: VerifiedBundle, name: String, entry: BundleTemplate): BundleRefusal? {
+    override fun template(bundle: VerifiedBundle, name: String, entry: BundleTemplate): BundleRefusal? = try {
+        judgedTemplate(bundle, name, entry)
+    } catch (_: Exception) {
+        at(BundleRule.TEMPLATE, "templates", name, "template")
+    }
+
+    private fun judgedTemplate(bundle: VerifiedBundle, name: String, entry: BundleTemplate): BundleRefusal? {
         val document = bundle.document
         val requires = document.requires
         if (entry.template.template == Template.FORMAT && entry.template.id == name && bundle.lackingOf(entry.template).isNotEmpty()) return null
@@ -406,7 +429,12 @@ object BundleVerifier : ReleaseChecks {
             template.requires.envelope == requires.envelope &&
             template.requires.actions.all { it in builtIns || it in bundle.actions.all }
         if (!consistent) return at(BundleRule.TEMPLATE_REQUIRES, "templates", name, "template")
-        if (!templateAccepted(template, document, bundle.scopes, bundle.flow, bundle.actions)) return at(BundleRule.TEMPLATE, "templates", name, "template")
+        val verdict = templateVerdict(template, document, bundle.scopes, bundle.flow, bundle.actions)
+        if (Finding.BUDGET_BYTES in verdict.findings) {
+            // What a screen draws when its components are named again and again, past one download.
+            return BundleRefusal(BundleRule.LIMIT, BundleRefusal.pointer("templates", name), BundleLimit.SCREEN_BYTES, DrawnSize.MOST, DrawnSize.of(template.components))
+        }
+        if (!verdict.accepted) return at(BundleRule.TEMPLATE, "templates", name, "template")
         val icons = document.icons ?: return at(BundleRule.SCHEMA, "icons")
         for ((icon, path) in IconValues.of(template.components)) {
             if (icon !in icons.icons) return at(BundleRule.ICON, *(listOf("templates", name, "template") + path).toTypedArray())
@@ -441,9 +469,9 @@ object BundleVerifier : ReleaseChecks {
      */
     private fun platformFits(platform: String): Boolean = platform == BundlePacks.ANDROID
 
-    /** ECDSA P-256 with SHA-256 over [bytes], DER signature, against a base64 SubjectPublicKeyInfo. */
+    /** ECDSA P-256 with SHA-256 over [bytes], DER signature, against a base64 SubjectPublicKeyInfo of a P-256 key ([BundleTrust.isP256]). */
     fun signatureValid(bytes: ByteArray, signature: ByteArray, publicKey: String): Boolean = try {
-        verifyEcdsaP256Sha256(Base64Standard.decode(publicKey), bytes, signature)
+        BundleTrust.isP256(publicKey) && verifyEcdsaP256Sha256(Base64Standard.decode(publicKey), bytes, signature)
     } catch (_: IllegalArgumentException) {
         false
     }
@@ -473,12 +501,13 @@ object BundleVerifier : ReleaseChecks {
 
     /**
      * Rule ICON for the drawings (the platform's `bundle_icons.icons_problem`): the pointer segments to
-     * a drawing past [ReleaseIcons.PATH_BYTES] of path data, roles first, then icons; null when each is
-     * within it. That a template names only icons [icons] carries is [template]'s.
+     * a drawing past [ReleaseIcons.PATH_BYTES] of path data, or one no renderer could draw
+     * ([ReleaseIcons.drawable]), roles first, then icons; null when each holds. That a template names only icons [icons] carries is [template]'s.
      */
     private fun drawingProblem(icons: BundleIcons): List<String>? {
+        if (!ReleaseIcons.boxed(icons.box)) return listOf("icons", "box")
         for ((kind, drawings) in listOf("roles" to icons.roles, "icons" to icons.icons)) {
-            drawings.entries.firstOrNull { ReleaseIcons.pathBytes(it.value) > ReleaseIcons.PATH_BYTES }?.let { return listOf("icons", kind, it.key) }
+            drawings.entries.firstOrNull { ReleaseIcons.pathBytes(it.value) > ReleaseIcons.PATH_BYTES || !ReleaseIcons.drawable(it.value) }?.let { return listOf("icons", kind, it.key) }
         }
         return null
     }
@@ -552,8 +581,8 @@ object BundleVerifier : ReleaseChecks {
      * The template, wrapped as the definition the server would send, passes the profile validator,
      * with its navigates checked against the bundle's own [flow].
      */
-    private fun templateAccepted(template: Template, document: BundleDocument, scopes: ScopeSet, flow: FlowDocument?, actions: DeclaredActions): Boolean =
-        EnvelopeValidator.validate(envelopeFor(template, document.requires.protocol), scopes = scopes, flow = flow, actions = actions).accepted
+    private fun templateVerdict(template: Template, document: BundleDocument, scopes: ScopeSet, flow: FlowDocument?, actions: DeclaredActions): Verdict =
+        EnvelopeValidator.validate(envelopeFor(template, document.requires.protocol), scopes = scopes, flow = flow, actions = actions)
 
     /**
      * [template] as [envelopeOf] composes it, under placeholder references and with one reviewed string

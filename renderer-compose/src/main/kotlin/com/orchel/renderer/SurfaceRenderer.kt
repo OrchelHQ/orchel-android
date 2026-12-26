@@ -362,9 +362,21 @@ class SurfaceRenderer(
         }
     }
 
-    /** A validated 1.0 message, converted to the v0.9 the processor reads, immediately before it. */
+    /**
+     * A validated 1.0 message, converted to the v0.9 the processor reads, immediately before it. One the
+     * adapter has no form for is a fault of this build's, and the screen it is for fails alone, as when
+     * the processor refuses it: the app goes on.
+     */
     private fun feed(message: JsonElement) {
-        processor.processInput(parser, A2uiV09Adapter.message(message as JsonObject).toString())
+        val converted = try {
+            A2uiV09Adapter.message(message as JsonObject)
+        } catch (e: IllegalArgumentException) {
+            val surface = (message as JsonObject).values.firstNotNullOfOrNull { ((it as? JsonObject)?.get("surfaceId") as? JsonPrimitive)?.content } ?: return
+            _failedSurfaces.update { it + surface }
+            diagnostics.emit(AppEvent.RENDERER_FAILED, code = ApprovedCodes.renderer("VALIDATION_FAILED"))
+            return
+        }
+        processor.processInput(parser, converted.toString())
     }
 
     /** [message]'s components with their size maps resolved for the class its surface lays out at, each one holding a map noted for [window]. */

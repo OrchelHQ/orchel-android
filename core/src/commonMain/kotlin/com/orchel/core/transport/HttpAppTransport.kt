@@ -1,6 +1,7 @@
 package com.orchel.core.transport
 
 import com.orchel.core.account.Access
+import com.orchel.core.account.AccountOrigin
 import com.orchel.core.account.PeopleSource
 import com.orchel.core.account.Person
 import com.orchel.core.action.ActionQueue
@@ -13,7 +14,13 @@ import com.orchel.core.diagnostics.NoopDiagnostics
 import com.orchel.core.install.DailyCheckIn
 import com.orchel.core.install.InstallCode
 import com.orchel.core.install.InstallStores
+import com.orchel.core.files.FileNames
+import com.orchel.core.platform.IoDispatcher
 import com.orchel.core.platform.PLATFORM_NAME
+import com.orchel.core.platform.PlatformFile
+import com.orchel.core.platform.fileSize
+import com.orchel.core.platform.sha256
+import com.orchel.core.platform.toLowerHex
 import com.orchel.core.profile.BaseProfile
 import com.orchel.core.protocol.ActionAnswer
 import com.orchel.core.protocol.ActionConfirmRequest
@@ -26,9 +33,11 @@ import com.orchel.core.protocol.SessionState
 import com.orchel.core.protocol.SurfaceLoadAnswer
 import com.orchel.core.protocol.SurfaceLoadRequest
 import com.orchel.core.report.DeviceReport
+import kotlin.concurrent.Volatile
 import kotlin.io.encoding.Base64
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -62,7 +71,7 @@ class HttpAppTransport internal constructor(
     /** Attempt-level record of everything this transport tried to reach, and what it refused. */
     val egress: EgressLedger,
     private val checkIn: DailyCheckIn,
-) : AppBackend, BundleClient {
+) : AppBackend, FileClient, BundleClient {
 
     constructor(
         /** The app's backend, `scheme://host[:port]` (a path after it is ignored); null for an app without one. */
@@ -165,15 +174,74 @@ class HttpAppTransport internal constructor(
         (access as? Access.Unavailable)?.code ?: if (asked == null) FailureCode.SIGN_IN_REQUIRED else FailureCode.UNAUTHORIZED,
     )
 
-    private fun HttpCall.bearing(token: String) = HttpCall(method, url, headers + ("Authorization" to "Bearer $token"), body, deadlineMs, readLimit)
+    private fun HttpCall.bearing(token: String) = with("Authorization" to "Bearer $token")
+
+    // -- files (app-files) ------------------------------------------------------------------------
+
+    override val files: FileClient get() = this
+
+    override suspend fun beginFile(person: Person, request: FileBeginRequest): Fetched<FileBeginAnswer> {
+        val answer = post(
+            "/v1/files", request, FileBeginRequest.serializer(), FileBeginAnswer.serializer(), person,
+            BaseProfile.Budgets.ACTION_DEADLINE_MS, FILE_ANSWER_BYTES, Refusals.FILE,
+        )
+        if (answer is Fetched.Ok && !answer.value.answers(request)) return Fetched.Failed(FailureCode.MALFORMED, 200)
+        return answer
+    }
+
+    override suspend fun sendPart(person: Person, file: String, part: Int, bytes: ByteArray, onSent: (Long) -> Unit): Fetched<FilePartAnswer> {
+        if (!FILE_ID.matches(file) || part < 1 || bytes.size !in 1..FILE_PART_BYTES) return Fetched.Failed(FailureCode.MALFORMED)
+        val base = origin ?: return Fetched.Failed(FailureCode.NO_BACKEND)
+        val hash = withContext(IoDispatcher) { sha256(bytes).toLowerHex() }
+        val headers = mapOf(CONTENT_TYPE to "application/octet-stream", "x-orchel-sha256" to hash)
+        val call = HttpCall("PUT", "$base/v1/files/$file/parts/$part", headers, bytes, FILE_PART_DEADLINE_MS, FILE_ANSWER_BYTES + 1, idleMs = FILE_IDLE_MS, onSent = onSent)
+        return decoded(authorized(call, person) { execute(it, FILE_ANSWER_BYTES, Refusals.FILE) }, FilePartAnswer.serializer())
+    }
+
+    override suspend fun dropFile(person: Person, file: String): Fetched<Unit> {
+        if (!FILE_ID.matches(file)) return Fetched.Failed(FailureCode.MALFORMED)
+        val base = origin ?: return Fetched.Failed(FailureCode.NO_BACKEND)
+        val call = HttpCall("DELETE", "$base/v1/files/$file", emptyMap(), null, BaseProfile.Budgets.ACTION_DEADLINE_MS, REFUSAL_BYTES + 1)
+        return when (val raw = authorized(call, person) { execute(it, 0, Refusals.FILE) }) {
+            is Fetched.Failed -> raw
+            is Fetched.Ok -> Fetched.Ok(Unit, 0)
+        }
+    }
+
+    override suspend fun fetchFile(person: Person, loadId: String, file: String, into: PlatformFile, most: Long): Fetched<FetchedFile> {
+        if (!LOAD_ID.matches(loadId) || !FILE_ID.matches(file)) return Fetched.Failed(FailureCode.MALFORMED)
+        val base = origin ?: return Fetched.Failed(FailureCode.NO_BACKEND)
+        val call = HttpCall("GET", "$base/v1/loads/$loadId/files/$file", emptyMap(), null, FILE_DEADLINE_MS, REFUSAL_BYTES + 1, idleMs = FILE_IDLE_MS, save = HttpSave(into, most))
+        val answered = when (val raw = authorized(call, person) { execute(it, 0, Refusals.FILE) }) {
+            is Fetched.Failed -> return raw
+            is Fetched.Ok -> raw.value
+        }
+        val size = into.fileSize()
+        if (answered.status != 200 || size == null) return Fetched.Failed(FailureCode.MALFORMED, answered.status)
+        if (size > most) return Fetched.Failed(FailureCode.OVERSIZED, 200)
+        // A stack that ends a cut body quietly would leave half a file. An encoded body's length is not the file's.
+        val declared = answered.headers["content-length"]?.toLongOrNull()?.takeIf { "content-encoding" !in answered.headers }
+        if (declared != null && declared != size) return Fetched.Failed(FailureCode.NETWORK, 200)
+        val type = answered.headers["content-type"]?.substringBefore(';')?.trim()?.lowercase()?.takeIf(MEDIA_TYPE::matches)
+            ?: return Fetched.Failed(FailureCode.MALFORMED, 200)
+        return Fetched.Ok(FetchedFile(type, size, answered.headers["content-disposition"]?.let(FileNames::ofDisposition)), 0)
+    }
 
     // -- the Registry -----------------------------------------------------------------------------
+
+    /** What this build's reads show ([readWith]); to the Registry's origin only. */
+    @Volatile
+    private var readKey: Map<String, String> = emptyMap()
+
+    override fun readWith(key: String) {
+        readKey = mapOf(READ_KEY_HEADER to key)
+    }
 
     /** The channel's exact bytes with their signature; nothing is parsed here. A read that answers starts the day's check-in. */
     override suspend fun fetchChannel(profile: String): Fetched<SignedChannel> {
         val base = registry ?: return Fetched.Failed(FailureCode.EGRESS_BLOCKED)
         if (!PROFILE.matches(profile)) return Fetched.Failed(FailureCode.MALFORMED)
-        return signed("$base/v1/channels/$environment/$profile", emptyMap(), ::SignedChannel).also {
+        return signed("$base/v1/channels/$environment/$profile", readKey, ::SignedChannel).also {
             if (it is Fetched.Ok) checkIn(base)
         }
     }
@@ -181,13 +249,13 @@ class HttpAppTransport internal constructor(
     /**
      * The signed index the Registry serves for [ref] (bundle-parts-device): its exact bytes, their
      * signature (`X-Orchel-Signature`, base64 DER) and the id of the key that made it
-     * (`X-Orchel-Key-Id`; the development key's when absent). Nothing is parsed here; the manager
+     * (`X-Orchel-Key-Id`; without either the answer is malformed). Nothing is parsed here; the manager
      * checks the signature over these bytes first.
      */
     override suspend fun fetchIndex(ref: BundleRef): Fetched<SignedIndex> {
         val base = registry ?: return Fetched.Failed(FailureCode.EGRESS_BLOCKED)
         if (!PROFILE.matches(ref.profile)) return Fetched.Failed(FailureCode.MALFORMED)
-        return signed("$base/v1/bundles/${ref.profile}/${ref.version}", counted) { bytes, signature, keyId -> SignedIndex(ref, bytes, signature, keyId) }
+        return signed("$base/v1/bundles/${ref.profile}/${ref.version}", counted + readKey) { bytes, signature, keyId -> SignedIndex(ref, bytes, signature, keyId) }
     }
 
     /** A part's bytes, read to the [bytes] its index states (immutable; named by its hash). */
@@ -233,8 +301,8 @@ class HttpAppTransport internal constructor(
                 } catch (_: IllegalArgumentException) {
                     return Fetched.Failed(FailureCode.MALFORMED, 200)
                 }
-                val keyId = raw.value.headers["x-orchel-key-id"] ?: BaseProfile.Signing.KEY_ID
-                if (!BundleTrust.isKeyId(keyId)) return Fetched.Failed(FailureCode.MALFORMED, 200)
+                val keyId = raw.value.headers["x-orchel-key-id"]
+                if (keyId == null || !BundleTrust.isKeyId(keyId)) return Fetched.Failed(FailureCode.MALFORMED, 200)
                 Fetched.Ok(made(raw.value.body, signature, keyId), raw.bytes)
             }
         }
@@ -284,8 +352,8 @@ class HttpAppTransport internal constructor(
 
     private class Raw(val status: Int, val headers: Map<String, String>, val body: ByteArray)
 
-    /** Which codes of a 422 a call takes: a load's own, or on an action's call any code of the contract's pattern. */
-    private enum class Refusals { NONE, LOAD, ACTION }
+    /** Which codes of a 422 a call takes: a load's own, or on an action's or a file's call any code of the contract's pattern. */
+    private enum class Refusals { NONE, LOAD, ACTION, FILE }
 
     /** One bounded call: status mapped to a code, the body kept up to [maxBytes] and rejected as a unit above it. */
     private suspend fun execute(call: HttpCall, maxBytes: Int, refusals: Refusals = Refusals.NONE): Fetched<Raw> {
@@ -309,6 +377,8 @@ class HttpAppTransport internal constructor(
             }
             status == 401 -> return Fetched.Failed(FailureCode.UNAUTHORIZED, status)
             status == 422 -> return refused(answered, refusals)
+            // One answer for a file that is not there, not theirs, or not of their load.
+            status == 404 && refusals == Refusals.FILE -> return Fetched.Failed(FailureCode.REFUSED, status, FILE_UNKNOWN)
             // A backend asked too often, or stopped, may answer the next time.
             status == 429 || status >= 500 -> return Fetched.Failed(FailureCode.SERVER_ERROR, status)
             status !in 200..299 -> return Fetched.Failed(FailureCode.MALFORMED, status)
@@ -339,7 +409,7 @@ class HttpAppTransport internal constructor(
         return when {
             code == null -> Fetched.Failed(FailureCode.MALFORMED, answered.status)
             refusals == Refusals.LOAD && code in LOAD_REFUSALS -> Fetched.Failed(FailureCode.LOAD_REFUSED, answered.status)
-            refusals == Refusals.ACTION && ActionQueue.REFUSAL_CODE.matches(code) -> Fetched.Failed(FailureCode.REFUSED, answered.status, code)
+            (refusals == Refusals.ACTION || refusals == Refusals.FILE) && ActionQueue.REFUSAL_CODE.matches(code) -> Fetched.Failed(FailureCode.REFUSED, answered.status, code)
             else -> Fetched.Failed(FailureCode.MALFORMED, answered.status)
         }
     }
@@ -357,13 +427,28 @@ class HttpAppTransport internal constructor(
         /** A keys document is a few keys and endorsements; over this it is rejected as a unit. */
         const val KEYS_BYTES = 65_536
 
+        /** The most of a file one call carries, whatever the backend asks for. */
+        const val FILE_PART_BYTES = 5_242_880
+
+        /** What a begin or a part answers grows with the parts that have arrived; over this it is rejected as a unit. */
+        private const val FILE_ANSWER_BYTES = 65_536
+
+        /** A part or a whole file may take long on a slow connection; one that stops moving is given up sooner. */
+        private const val FILE_PART_DEADLINE_MS = 600_000L
+        private const val FILE_DEADLINE_MS = 3_600_000L
+        private const val FILE_IDLE_MS = 30_000L
+        internal const val FILE_UNKNOWN = "FILE_UNKNOWN"
+
         /** The header a release fetch names its environment in. */
         const val ENVIRONMENT_HEADER = "Orchel-Environment"
+        const val READ_KEY_HEADER = "Orchel-Read-Key"
 
         private val PROFILE = Regex("""^[a-z][a-z0-9-]{0,47}$""")
         private val SURFACE = Regex("""^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$""")
         private val SHA256 = Regex("""^[0-9a-f]{64}$""")
-        private val LOAD_ID = Regex("""^ld_[A-Za-z0-9_-]{16,64}$""")
+        internal val LOAD_ID = Regex("""^ld_[A-Za-z0-9_-]{16,64}$""")
+        internal val FILE_ID = Regex("""^fl_[A-Za-z0-9_-]{22}$""")
+        private val MEDIA_TYPE = Regex("""^[a-z0-9][a-z0-9.+-]{0,99}/[a-z0-9][a-z0-9.+-]{0,99}$""")
         private val PLATFORM_REFUSALS = listOf(FailureCode.HANDLE_INVALID, FailureCode.UNDO_UNAVAILABLE)
         private val LOAD_REFUSALS = setOf("FIELD_UNDECLARED", "SURFACE_UNKNOWN", "REQUEST_INVALID")
         private const val REFUSAL_BYTES = 256
@@ -381,11 +466,16 @@ class HttpAppTransport internal constructor(
 
         /**
          * [text]'s origin, `scheme://host[:port]`: a host name, an IPv4 address or a bracketed IPv6
-         * literal; a path after it is dropped, since every call names its own path from the root.
+         * literal; a path after it is dropped, since every call names its own path from the root. Only
+         * `https`, or `http` at a loopback name (a service on this device or forwarded to it), so
+         * nothing the app sends or reads crosses a network in clear.
          */
         private fun originOf(text: String): String {
             val match = requireNotNull(ORIGIN.matchEntire(text)) { "an origin is scheme://host[:port]" }
-            return match.groupValues[1].lowercase() + "://" + match.groupValues[2].lowercase() + match.groupValues[3]
+            val scheme = match.groupValues[1].lowercase()
+            val host = match.groupValues[2].lowercase()
+            require(scheme == "https" || AccountOrigin.isLoopbackHost(host.removeSurrounding("[", "]"))) { "an origin off this device needs https" }
+            return scheme + "://" + host + match.groupValues[3]
         }
 
         private val ORIGIN = Regex("^(https?)://([A-Za-z0-9.\\-]+|\\[[0-9A-Fa-f:.]+])(:[0-9]{1,5})?(/[^?#]*)?$", RegexOption.IGNORE_CASE)
